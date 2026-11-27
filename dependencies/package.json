@@ -1,0 +1,13 @@
+{
+  "name": "omz-dev-system-dependencies",
+  "version": "1.0.0",
+  "description": "Dependencies for the omz-dev-system skill (spec-driven development toolchain)",
+  "private": true,
+  "scripts": {
+    "openspec": "openspec",
+    "test:offline": "node scripts/test_standalone.mjs && node scripts/test_identity_backfill.mjs"
+  },
+  "devDependencies": {
+    "@fission-ai/openspec": "^2.2.0"
+  }
+}

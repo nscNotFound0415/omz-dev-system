@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 2,
+  "activeChain": "primary",
+  "chains": {
+    "primary": {
+      "label": "示例链 · 四角色四独立额度池",
+      "note": "这是一份教学示例。真实配置请按你自己的 provider、额度池与账号情况编写。",
+      "forbidProviders": [],
+      "poolException": {
+        "roles": [],
+        "reason": "本示例不做共用额度桶的特批：四个角色首选落在四个互不重叠的池上。"
+      },
+      "constraints": {
+        "pool_first_rule": "四个角色首选必须落在四个不同的额度池；同一池被两个角色共用 = 一个桶见底、两个角色同时瘫。",
+        "carrier_rule": "每一档写死一个载体账号；换号是一次新决策，必须在链上显式写成另一档，不许由代理或解析器在后台偷偷换。"
+      },
+      "models": {
+        "planner": {
+          "primary": {
+            "provider": "example-a",
+            "model": "planner-model-v1",
+            "baseUrl": "https://api.example-a.com/v1",
+            "thoughtLevel": "high",
+            "family": "gpt",
+            "pool": "pool_a",
+            "desc": "首选规划：高性价比均衡旗舰"
+          },
+          "fallbacks": [
+            {
+              "provider": "example-b",
+              "model": "planner-model-v2",
+              "baseUrl": "https://api.example-b.com/v1",
+              "thoughtLevel": "high",
+              "family": "gemini",
+              "role": "backup",
+              "pool": "pool_b",
+              "desc": "备选 1：免费周桶旗舰，零边际成本接力"
+            }
+          ]
+        },
+        "executor_pool": [
+          {
+            "provider": "example-c",
+            "model": "executor-model-v1",
+            "baseUrl": "https://api.example-c.com/v1",
+            "thoughtLevel": "medium",
+            "family": "minimax",
+            "role": "primary",
+            "pool": "pool_c",
+            "desc": "主力：量大管饱、零边际成本、高吞吐执行"
+          }
+        ],
+        "deep_pool": [
+          {
+            "provider": "example-b",
+            "model": "deep-model-v1",
+            "baseUrl": "https://api.example-b.com/v1",
+            "thoughtLevel": "high",
+            "family": "gemini",
+            "role": "primary",
+            "pool": "pool_b",
+            "desc": "深度主力：能力强于主力工蜂，攻坚复杂重构"
+          }
+        ],
+        "reviewer": {
+          "primary": {
+            "provider": "example-d",
+            "model": "reviewer-model-v1",
+            "baseUrl": "https://api.example-d.com/v1",
+            "thoughtLevel": "high",
+            "family": "claude",
+            "pool": "pool_d",
+            "desc": "首选法官：与非执行侧同族系的独立审查"
+          },
+          "fallbacks": [
+            {
+              "provider": "example-e",
+            "model": "reviewer-model-v2",
+              "baseUrl": "https://api.example-e.com/v1",
+              "thoughtLevel": "high",
+              "family": "deepseek",
+              "role": "backup",
+              "pool": "pool_e",
+              "desc": "备选 1：另一个独立族系的强推理法官"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# Node
+node_modules/
+npm-debug.log*
+yarn-error.log*
+.pnpm-store/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 密钥与本机配置（绝不入库）
+provider_config.json
+*.local.json
+.env
+.env.*
+
+# 本机探针与临时产物
+.tmpprobe.txt
+*.log
+.DS_Store

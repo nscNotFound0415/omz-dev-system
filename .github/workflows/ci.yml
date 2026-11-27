@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  offline-tests:
+    name: 离线确定性测试（无需密钥）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 独立模式确定性测试（本地假上游）
+        run: node scripts/test_standalone.mjs
+
+      - name: 身份回填确定性单元测试
+        run: node scripts/test_identity_backfill.mjs
+
+      - name: 主测试套件（离线部分）
+        run: |
+          # 主套件里包含真实探活，需要可用的 provider 端点与密钥；
+          # CI 环境没有，因此只跑它的离线部分。
+          bash -n scripts/test_resolve_role.sh
+          bash -n scripts/verify_benchmarks.sh
+          bash -n scripts/install.sh
+
+  self-check:
+    name: 仓库自检
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 语法检查
+        run: |
+          for f in scripts/*.mjs scripts/lib/*.mjs; do node --check "$f"; done
+
+      - name: 依赖零打包检查
+        run: |
+          if find . -name node_modules -o -name '.venv' -o -name 'venv' | grep -q .; then
+            echo "::error::仓库内不允许出现 node_modules 或虚拟环境"
+            exit 1
+          fi
+          echo "OK: 无 node_modules / 虚拟环境"
+
+      - name: 密钥泄漏扫描
+        run: |
+          if grep -rInE 'sk-[A-Za-z0-9]{16,}' --exclude-dir=.git . ; then
+            echo "::error::疑似提交了 API 密钥"
+            exit 1
+          fi
+          echo "OK: 未发现硬编码密钥"
+
+      - name: SKILL.md frontmatter 校验
+        run: |
+          node -e '
+            const fs = require("fs");
+            const raw = fs.readFileSync("SKILL.md", "utf-8");
+            const m = raw.match(/^---\n([\s\S]*?)\n---/);
+            if (!m) { console.error("SKILL.md 缺少 frontmatter"); process.exit(1); }
+            if (!/^name:\s*\S+/m.test(m[1])) { console.error("frontmatter 缺少 name"); process.exit(1); }
+            if (!/^description:\s*\S+/m.test(m[1])) { console.error("frontmatter 缺少 description"); process.exit(1); }
+            console.log("OK: frontmatter 合法");
+          '

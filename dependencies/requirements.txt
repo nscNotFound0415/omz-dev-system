@@ -1,0 +1,5 @@
+# omz-dev-system 可选的 Python 辅助与测试依赖
+# 智能体按需在虚拟环境或运行时执行: pip install -r dependencies/requirements.txt
+# 本技能自身只用 Node 标准库，以下依赖仅在项目侧使用。
+pytest>=8.0.0
+pytest-subtests>=0.13.0
