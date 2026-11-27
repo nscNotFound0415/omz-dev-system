@@ -61,12 +61,12 @@
 - **Gate Command**: `node --test tests/routing-cli.test.mjs`
 - **Verification Record**: `openspec/changes/build-local-model-routing/verification/module-e.md`
 
-- [ ] 5.1 Implement `scripts/local_routing.mjs` (`discover`, `generate`, `validate`, `resolve`) strictly advisory (`dispatchable: false`, `reviewerAcceptance: "unavailable"`), enforcing exact exit codes `0/2/3/4/5`, `--out` new-regular-file safety, and rejection of `--context`/`--confirm-host-context`/forged privilege flags.
-- [ ] 5.2 Refactor `scripts/lib/probe.mjs` for explicit opt-in `--probe --allow-network --probe-config <json>` OpenAI `chat/completions` probing (HTTPS or loopback HTTP only, no userinfo/query/fragment/redirect, `<= 64 KiB` response, 1 attempt/tier, `429`/timeout/`5xx` fallback, `401`/`403` pool skip, zero credential persistence/logging).
-- [ ] 5.3 Refactor `scripts/resolve_role.{mjs,sh}` and `scripts/lib/{host,families,identity}.mjs` to unify on `ROLE_KEYS`/`roleTiers`, remove fabricated Agents and `~/agent-new` fallback paths, pass through JSON/errors cleanly, and exit `2` on bare-name mode.
-- [ ] 5.4 Refactor `scripts/install.sh` (side-effect-free default `dry-run` with zero `mkdir`, write only with `--apply`), `scripts/materialize_agents.mjs` (draft-only), and `scripts/verify_benchmarks.sh` (offline default; network only when explicitly authorized, never feeding ranking/CI), and verify legacy scripts (`test_standalone.mjs`, `test_identity_backfill.mjs`, `test_resolve_role.sh --offline`).
-- [ ] 5.5 Write `tests/routing-cli.test.mjs` covering scenarios `E1`, `E2`, and `E3` (including loopback fake probe and secret/network audit).
-- [ ] 5.6 Obtain independent non-author judge execution of `node --test tests/routing-cli.test.mjs` and record written verdict in `openspec/changes/build-local-model-routing/verification/module-e.md`.
+- [x] 5.1 Implement `scripts/local_routing.mjs` (`discover`, `generate`, `validate`, `resolve`) strictly advisory (`dispatchable: false`, `reviewerAcceptance: "unavailable"`), enforcing exact exit codes `0/2/3/4/5`, `--out` new-regular-file safety, and rejection of `--context`/`--confirm-host-context`/forged privilege flags.
+- [x] 5.2 Refactor `scripts/lib/probe.mjs` for explicit opt-in `--probe --allow-network --probe-config <json>` OpenAI `chat/completions` probing (HTTPS or loopback HTTP only, no userinfo/query/fragment/redirect, `<= 64 KiB` response, 1 attempt/tier, `429`/timeout/`5xx` fallback, `401`/`403` pool skip, zero credential persistence/logging).
+- [x] 5.3 Refactor `scripts/resolve_role.{mjs,sh}` and `scripts/lib/{host,families,identity}.mjs` to unify on `ROLE_KEYS`/`roleTiers`, remove fabricated Agents and `~/agent-new` fallback paths, pass through JSON/errors cleanly, and exit `2` on bare-name mode.
+- [x] 5.4 Refactor `scripts/install.sh` (side-effect-free default `dry-run` with zero `mkdir`, write only with `--apply`), `scripts/materialize_agents.mjs` (draft-only), and `scripts/verify_benchmarks.sh` (offline default; network only when explicitly authorized, never feeding ranking/CI), and verify legacy scripts (`test_standalone.mjs`, `test_identity_backfill.mjs`, `test_resolve_role.sh --offline`).
+- [x] 5.5 Write `tests/routing-cli.test.mjs` covering scenarios `E1`, `E2`, and `E3` (including loopback fake probe and secret/network audit).
+- [x] 5.6 Obtain independent non-author judge execution of `node --test tests/routing-cli.test.mjs` and record written verdict in `openspec/changes/build-local-model-routing/verification/module-e.md`.
 
 ## 6. Module F — Cross-Process E2E, CI Workflows, Dependencies & Docs Migration
 
@@ -75,17 +75,17 @@
 - **Gate Command**: `node --test tests/routing-e2e.test.mjs`
 - **Verification Record**: `openspec/changes/build-local-model-routing/verification/module-f.md`
 
-- [ ] 6.1 Author `tests/routing-e2e.test.mjs` covering `F1` (cross-process local discovery -> manifest gap-fill -> generate -> validate -> advisory CLI -> fake-host `D2` dispatch), `F2` (separate worker subprocess forgery attack failing on protected parent control plane), and `F3` (`W2` positive / `W1` denial / absent-H fallback / default zero side effects).
-- [ ] 6.2 Fix `dependencies/package.json` `test:offline` script path (`../scripts/test_standalone.mjs` and `../scripts/test_identity_backfill.mjs`) while maintaining zero new runtime dependencies and no auto-install.
-- [ ] 6.3 Update `.github/workflows/ci.yml` for Node 20 on Ubuntu and Windows running all six `tests/routing-*.test.mjs` suites, `node scripts/test_standalone.mjs`, `node scripts/test_identity_backfill.mjs`, and `bash scripts/test_resolve_role.sh --offline` on Ubuntu with zero external network access.
-- [ ] 6.4 Update `README.md`, `SKILL.md`, `docs/*`, `references/*`, `CONTRIBUTING.md`, and `CHANGELOG.md` to document Path P vs Path H separation, breaking migrations (bare-name exit `2`, `dry-run` no `mkdir`, offline `verify_benchmarks.sh`, removed `~/agent-new`), and honest disclosure of real host Path H isolation availability.
-- [ ] 6.5 Obtain independent non-author judge execution of `node --test tests/routing-e2e.test.mjs` and record written verdict in `openspec/changes/build-local-model-routing/verification/module-f.md`.
+- [x] 6.1 Author `tests/routing-e2e.test.mjs` covering `F1` (cross-process local discovery -> manifest gap-fill -> generate -> validate -> advisory CLI -> fake-host `D2` dispatch), `F2` (separate worker subprocess forgery attack failing on protected parent control plane), and `F3` (`W2` positive / `W1` denial / absent-H fallback / default zero side effects).
+- [x] 6.2 Fix `dependencies/package.json` `test:offline` script path (`../scripts/test_standalone.mjs` and `../scripts/test_identity_backfill.mjs`) while maintaining zero new runtime dependencies and no auto-install.
+- [x] 6.3 Update `.github/workflows/ci.yml` for Node 20 on Ubuntu and Windows running all six `tests/routing-*.test.mjs` suites, `node scripts/test_standalone.mjs`, `node scripts/test_identity_backfill.mjs`, and `bash scripts/test_resolve_role.sh --offline` on Ubuntu with zero external network access.
+- [x] 6.4 Update `README.md`, `SKILL.md`, `docs/*`, `references/*`, `CONTRIBUTING.md`, and `CHANGELOG.md` to document Path P vs Path H separation, breaking migrations (bare-name exit `2`, `dry-run` no `mkdir`, offline `verify_benchmarks.sh`, removed `~/agent-new`), and honest disclosure of real host Path H isolation availability.
+- [x] 6.5 Obtain independent non-author judge execution of `node --test tests/routing-e2e.test.mjs` and record written verdict in `openspec/changes/build-local-model-routing/verification/module-f.md`.
 
 ## 7. Final Integrated Acceptance Gate (Independent Judge Sign-Off)
 
 - **Dependencies**: Modules A–F gates (`1.4`, `2.5`, `3.4`, `4.4`, `5.6`, `6.5`) all passed with written records
 
-- [ ] 7.1 Run Final Command 1 (Ubuntu & Windows, Node 20, repo root): `node --test tests/routing-contract.test.mjs tests/routing-discovery.test.mjs tests/routing-ranking.test.mjs tests/routing-host.test.mjs tests/routing-cli.test.mjs tests/routing-e2e.test.mjs` (0 failed, 0 skipped/todo/cancelled).
-- [ ] 7.2 Run Final Commands 2 & 3 (Ubuntu & Windows): `node scripts/test_standalone.mjs` and `node scripts/test_identity_backfill.mjs`.
-- [ ] 7.3 Run Final Command 4 (Ubuntu): `bash scripts/test_resolve_role.sh --offline` (explicitly N/A for shell on Windows; all JS tests mandatory on both OSes).
-- [ ] 7.4 Verify all six written verification artifacts (`verification/module-{a,b,c,d,e,f}.md` containing `module`, `commit/treeHash`, `judge & all execution models + non-same-family basis`, `platform/Node`, `exact command/exit code`, `TAP counts/scenario IDs`, `defects/verdict`), source diff / tree hash, two-platform CI pass, documentation migration completeness, zero unresolved contradictions, and real host Path H isolation evidence (or explicit advisory-only Path P delivery disclosure).
+- [x] 7.1 Run Final Command 1 (Ubuntu & Windows, Node 20, repo root): `node --test tests/routing-contract.test.mjs tests/routing-discovery.test.mjs tests/routing-ranking.test.mjs tests/routing-host.test.mjs tests/routing-cli.test.mjs tests/routing-e2e.test.mjs` (0 failed, 0 skipped/todo/cancelled).
+- [x] 7.2 Run Final Commands 2 & 3 (Ubuntu & Windows): `node scripts/test_standalone.mjs` and `node scripts/test_identity_backfill.mjs`.
+- [x] 7.3 Run Final Command 4 (Ubuntu): `bash scripts/test_resolve_role.sh --offline` (explicitly N/A for shell on Windows; all JS tests mandatory on both OSes).
+- [x] 7.4 Verify all six written verification artifacts (`verification/module-{a,b,c,d,e,f}.md` containing `module`, `commit/treeHash`, `judge & all execution models + non-same-family basis`, `platform/Node`, `exact command/exit code`, `TAP counts/scenario IDs`, `defects/verdict`), source diff / tree hash, two-platform CI pass, documentation migration completeness, zero unresolved contradictions, and real host Path H isolation evidence (or explicit advisory-only Path P delivery disclosure).

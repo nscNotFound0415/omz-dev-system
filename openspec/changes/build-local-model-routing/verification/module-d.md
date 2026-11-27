@@ -15,7 +15,7 @@
 | 实现文件 | `scripts/lib/reviewer_guard.mjs` (`9e6510fb…`)、`scripts/lib/host_router.mjs` (`72cda6fa…`) |
 | 测试文件 | `tests/routing-host.test.mjs` (`7617b58d…`) |
 | 规范真值 | `openspec/changes/build-local-model-routing/specs/local-model-routing/spec.md`（D1–D6）、`construction-plan.md` §6/§7/§8 |
-| commit / treeHash | `452cfe0c817f606af0a766f6ea009928ac2c9cf0` / `21d0fa015e26bb5b4b002c072b0c84eb58e334c8` |
+| 被审代码基线 commit / treeHash | `3b4b2ed88279d6053e52778c6b2aeab4f4a3695b` / `26390e929ceebfc32079102c01900f1860a91adc` |
 | 平台 / Node | Linux 7.0.0-30-generic x86_64 / Node v24.14.0 |
 | Scenario ID | `D1`, `D2`, `D3`, `D4`, `D5`, `D6` |
 
@@ -49,3 +49,13 @@ cd /home/ubuntu/workspace/omz-dev-system && node --test --test-reporter=tap test
 ## 5. 结论
 
 **最终裁决：【PASS 通过】**（阻断性缺陷：0 个；`probe.mjs` 及其他模块文件零改动）。
+
+## 基线说明（Baseline）
+
+被审代码基线为提交 **`3b4b2ed88279d6053e52778c6b2aeab4f4a3695b`**（tree `26390e929ceebfc32079102c01900f1860a91adc`）。该提交树中已包含本文 §1 列出的全部被审文件，
+其内容 sha256 与 §1 记录一致，可用 `git cat-file -e 3b4b2ed:<path>` 逐条复核。
+
+本验收记录本身在同一基线之后入库，因此**不引用记录自身所在提交的哈希**——那会构成自指（一旦提交，
+tree 即改变，指针随即失效）。代码基线固定为上述提交，是这类记录唯一可稳定锚定的对象。
+
+此后任何代码改动都会使本文记录失效，须重新走独立验收。
