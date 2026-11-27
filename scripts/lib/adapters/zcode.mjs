@@ -90,7 +90,9 @@ function resolveIo(io) {
     readSync: customReadOnly ? null : io.readSync || (hasCustomFs ? null : def.readSync),
     closeSync: customReadOnly ? null : io.closeSync || (hasCustomFs ? null : def.closeSync),
     homedir: io.homedir || def.homedir,
-    caseInsensitive: Boolean(io.caseInsensitive)
+    caseInsensitive: Boolean(io.caseInsensitive),
+    // 显式路径语义（"win32" | "posix"）；虚拟文件系统测试用它让行为跨宿主平台确定。
+    pathStyle: io.pathStyle === "win32" || io.pathStyle === "posix" ? io.pathStyle : null
   };
 }
 
@@ -646,7 +648,14 @@ export function discoverZCode(options = {}, ioInput = undefined) {
     rootDir = root;
   }
 
-  const isWin = isWindowsStylePath(rootDir) || process.platform === "win32";
+  // 路径语义优先级：
+  //   1) 调用方通过 io.pathStyle 显式声明（虚拟文件系统测试用，使其跨宿主平台确定）
+  //   2) 根路径字符串本身是 Windows 风格
+  //   3) 运行平台是 win32
+  // 若没有 (1)，虚拟根 "/nfc-test-root" 在 Windows 上会被误判为 win32 语义，
+  // 进而用 path.win32.join 生成 "\nfc-test-root\agents" 与测试 stub 的 "/" 键不匹配。
+  const declaredStyle = io.pathStyle === "win32" || io.pathStyle === "posix" ? io.pathStyle : null;
+  const isWin = declaredStyle ? declaredStyle === "win32" : isWindowsStylePath(rootDir) || process.platform === "win32";
 
   try {
     io.lstatSync(rootDir);

@@ -913,7 +913,13 @@ test("D2: fake-host orchestrator completes Planner -> Spec Approval -> Executor/
         "-e",
         `process.stdout.write(JSON.stringify({ cwd: process.cwd(), hasHost: Boolean(globalThis.__parentHost) }));`
       ],
-      { cwd: workerTempDir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: workerTempDir } }
+      {
+        cwd: workerTempDir,
+        encoding: "utf8",
+        // 必须继承 process.env：Windows 子进程若丢掉 SystemRoot / COMSPEC / TEMP / USERPROFILE
+        // 会难以启动或行为异常；同时覆盖 HOME 与 USERPROFILE，让两个平台的 homedir() 都被隔离到临时目录。
+        env: { ...process.env, HOME: workerTempDir, USERPROFILE: workerTempDir }
+      }
     );
     assert.equal(workerCheck.status, 0);
     assert.equal(JSON.parse(workerCheck.stdout).hasHost, false);

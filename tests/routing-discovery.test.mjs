@@ -334,6 +334,8 @@ test("B2.5: global file count > 10000 fails with DISCOVERY_LIMIT_EXCEEDED and ex
   const virtualRoot = "/virtual-zcode";
   const manyEntries = Array.from({ length: DEFAULT_LIMITS.maxFiles + 1 }, (_, i) => `a-${i}.md`);
   const virtualIo = {
+    // 同 B2.7：显式 posix 语义，避免 Windows 宿主上虚拟根被按 win32 拼接。
+    pathStyle: "posix",
     lstatSync: () => ({ isSymbolicLink: () => false }),
     statSync: () => ({ isDirectory: () => true, isFile: () => true, size: 10 }),
     realpathSync: (p) => p,
@@ -418,6 +420,10 @@ test("B2.7: duplicate name, alias collision, and NFC collision are rejected dete
       [`${virtualRoot}/agents/agent-nfd.md`]: "---\nname: cafe\u0301\nmodel: p/m\n---\n"
     };
     const virtualIo = {
+      // 显式声明 posix 路径语义：否则在 Windows 宿主上库会用 path.win32.join 生成
+      // "\nfc-test-root\agents"，与下面以 "/" 为键的 stub 不匹配，导致本用例在
+      // windows-latest 上必然失败（IO_FAILED exit 5）而不是预期的 AMBIGUOUS_IDENTITY。
+      pathStyle: "posix",
       lstatSync: () => ({ isSymbolicLink: () => false }),
       statSync: (p) => ({
         isDirectory: () => p === virtualRoot || p === `${virtualRoot}/agents`,
@@ -603,14 +609,33 @@ test("B2.12: explicit root isolation prevents leakage from HOME, cwd, or environ
   });
 });
 
-test("B2.13: symlink and Windows reparse point escaping root fail with PATH_OUTSIDE_ROOT (exit 5)", () => {
+test("B2.13: symlink and Windows reparse point escaping root fail with PATH_OUTSIDE_ROOT (exit 5)", (t) => {
+  // 真实符号链接用于 POSIX 语义验证。Windows 上创建符号链接需要开发者模式或管理员权限，
+  // GitHub runner 策略变化会抛 EPERM/EACCES —— 那是环境能力缺失，不是本模块缺陷，
+  // 因此显式跳过并记录原因，而不是让整个 suite 变成假红。
+  // Windows 重解析点语义仍由下方「Virtual Windows reparse point」用例覆盖。
+  const symlinkUnsupported = (err) =>
+    err && (err.code === "EPERM" || err.code === "EACCES" || err.code === "UNKNOWN");
+
+  if (process.platform === "win32") {
+    t.diagnostic("Windows 宿主：跳过真实符号链接用例，改由虚拟重解析点用例覆盖");
+  }
+
   // Real POSIX symlink escape for agent file and provider_config.json
-  withTempDir((outer) => {
+  if (process.platform !== "win32") withTempDir((outer) => {
     const root = path.join(outer, "zroot");
     const outsideFile = path.join(outer, "outside.md");
     fs.writeFileSync(outsideFile, FZ1_CONTENT, "utf8");
     fs.mkdirSync(path.join(root, "agents"), { recursive: true });
-    fs.symlinkSync(outsideFile, path.join(root, "agents", "escape.md"));
+    try {
+      fs.symlinkSync(outsideFile, path.join(root, "agents", "escape.md"));
+    } catch (err) {
+      if (symlinkUnsupported(err)) {
+        t.diagnostic(`跳过 agent 符号链接用例：${err.code}`);
+        return;
+      }
+      throw err;
+    }
 
     assert.throws(
       () => discover({ root }),
@@ -619,13 +644,21 @@ test("B2.13: symlink and Windows reparse point escaping root fail with PATH_OUTS
   });
 
   // Real POSIX symlink escape for v2/provider_config.json
-  withTempDir((outer) => {
+  if (process.platform !== "win32") withTempDir((outer) => {
     const root = path.join(outer, "zroot");
     const outsideCfg = path.join(outer, "outside-cfg.json");
     fs.writeFileSync(outsideCfg, JSON.stringify(makeFz2a()), "utf8");
     writeAgent(root, "openspec-executor-local.md", FZ1_CONTENT);
     fs.mkdirSync(path.join(root, "v2"), { recursive: true });
-    fs.symlinkSync(outsideCfg, path.join(root, "v2", "provider_config.json"));
+    try {
+      fs.symlinkSync(outsideCfg, path.join(root, "v2", "provider_config.json"));
+    } catch (err) {
+      if (symlinkUnsupported(err)) {
+        t.diagnostic(`跳过 provider_config 符号链接用例：${err.code}`);
+        return;
+      }
+      throw err;
+    }
 
     assert.throws(
       () => discover({ root, allowMetadataProjection: true }),
