@@ -15,10 +15,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
+      # 注意：禁网代理**不能**放在 job 级 env —— actions/checkout 用 git 走 HTTPS，
+      # 会被 HTTP(S)_PROXY 一起挡掉（实测：Failed to connect to github.com port 443）。
+      # 因此只把离线相关的环境变量注入到各个测试步骤。
       OMZ_OFFLINE: "1"
-      HTTP_PROXY: "http://127.0.0.1:9"
-      HTTPS_PROXY: "http://127.0.0.1:9"
-      NO_PROXY: "127.0.0.1,localhost,::1"
     steps:
       - uses: actions/checkout@v4
 
@@ -27,20 +27,29 @@ jobs:
           node-version: '20'
 
       - name: 运行全部六组路由规范与跨进程 E2E 测试（Node 20 node:test）
+        env: &offline-env
+          HTTP_PROXY: "http://127.0.0.1:9"
+          HTTPS_PROXY: "http://127.0.0.1:9"
+          ALL_PROXY: "http://127.0.0.1:9"
+          NO_PROXY: "127.0.0.1,localhost,::1"
         run: node --test tests/routing-contract.test.mjs tests/routing-discovery.test.mjs tests/routing-ranking.test.mjs tests/routing-host.test.mjs tests/routing-cli.test.mjs tests/routing-e2e.test.mjs
 
       - name: 独立模式确定性测试（本地假上游）
+        env: *offline-env
         run: node scripts/test_standalone.mjs
 
       - name: 身份回填确定性单元测试
+        env: *offline-env
         run: node scripts/test_identity_backfill.mjs
 
       - name: 依赖清单离线脚本校验
         working-directory: dependencies
+        env: *offline-env
         run: npm run test:offline
 
       - name: 主测试套件离线模式与 Shell 语法校验（仅 Ubuntu）
         if: runner.os == 'Linux'
+        env: *offline-env
         run: |
           bash scripts/test_resolve_role.sh --offline
           bash -n scripts/test_resolve_role.sh
