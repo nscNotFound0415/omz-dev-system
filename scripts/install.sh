@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# 安装引导：建立 ~/.zcode/skills/ 软链与兼容别名
+# Install helper: creates ~/.zcode/skills/ symlinks and aliases.
 #
-# 用法:
-#   bash scripts/install.sh              # 安装
-#   bash scripts/install.sh --uninstall  # 卸载（只删软链，不动真身）
-#   bash scripts/install.sh --dry-run    # 只打印将要做的动作
+# Usage:
+#   bash scripts/install.sh              # Default: side-effect-free dry-run (zero mkdir, zero writes)
+#   bash scripts/install.sh --dry-run    # Explicit dry-run preview (zero mkdir, zero writes)
+#   bash scripts/install.sh --apply      # Apply installation (creates directories and symlinks)
+#   bash scripts/install.sh --uninstall  # Uninstall symlinks only (leaves repository untouched)
+#   bash scripts/install.sh --help       # Show usage
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,20 +15,28 @@ SKILLS_DIR="${ZCODE_SKILLS_DIR:-$HOME/.zcode/skills}"
 MAIN_NAME="omz-dev-system"
 ALIASES=("omz-planner" "omz-team" "omz-dev" "planner")
 
-DRY_RUN=false
+DRY_RUN=true
+DRY_RUN_EXPLICIT=false
+APPLY=false
 UNINSTALL=false
 for arg in "$@"; do
   case "$arg" in
-    --dry-run) DRY_RUN=true ;;
+    --dry-run) DRY_RUN=true; DRY_RUN_EXPLICIT=true ;;
+    --apply) APPLY=true; DRY_RUN=false ;;
     --uninstall) UNINSTALL=true ;;
     -h|--help)
       sed -n '2,9p' "$0"
       exit 0 ;;
     *)
       echo "Error: Unknown argument '$arg'" >&2
-      exit 1 ;;
+      exit 2 ;;
   esac
 done
+
+if [[ "$APPLY" == "true" && "$DRY_RUN_EXPLICIT" == "true" ]]; then
+  echo "Error: Cannot combine --apply and --dry-run" >&2
+  exit 2
+fi
 
 run() {
   if [[ "$DRY_RUN" == "true" ]]; then
@@ -37,33 +47,36 @@ run() {
 }
 
 if [[ "$UNINSTALL" == "true" ]]; then
+  UNINSTALL_DRY="$DRY_RUN_EXPLICIT"
   for name in "$MAIN_NAME" "${ALIASES[@]}"; do
     target="$SKILLS_DIR/$name"
     if [[ -L "$target" ]]; then
-      run rm -f "$target"
-      echo "[removed] $target"
+      if [[ "$UNINSTALL_DRY" == "true" ]]; then
+        echo "[dry-run] rm -f $target"
+      else
+        rm -f "$target"
+        echo "[removed] $target"
+      fi
     elif [[ -e "$target" ]]; then
-      echo "[skip] $target 存在且不是软链，未触碰"
+      echo "[skip] $target exists and is not a symlink; untouched"
     fi
   done
   exit 0
 fi
 
-mkdir -p "$SKILLS_DIR"
+run mkdir -p "$SKILLS_DIR"
 
-# 主技能
 if [[ -e "$SKILLS_DIR/$MAIN_NAME" && ! -L "$SKILLS_DIR/$MAIN_NAME" ]]; then
-  echo "Error: $SKILLS_DIR/$MAIN_NAME 已存在且不是软链，未覆盖。请手动处理。" >&2
+  echo "Error: $SKILLS_DIR/$MAIN_NAME exists and is not a symlink; refusing to overwrite." >&2
   exit 1
 fi
 run ln -sfn "$SKILL_ROOT" "$SKILLS_DIR/$MAIN_NAME"
 echo "[linked] $SKILLS_DIR/$MAIN_NAME -> $SKILL_ROOT"
 
-# 兼容别名
 for name in "${ALIASES[@]}"; do
   target="$SKILLS_DIR/$name"
   if [[ -e "$target" && ! -L "$target" ]]; then
-    echo "[skip] $target 存在且不是软链，未覆盖"
+    echo "[skip] $target exists and is not a symlink; untouched"
     continue
   fi
   run ln -sfn "$SKILLS_DIR/$MAIN_NAME" "$target"
@@ -71,9 +84,11 @@ for name in "${ALIASES[@]}"; do
 done
 
 echo
-echo "安装完成。快速验证："
-echo "  bash $SKILL_ROOT/scripts/test_resolve_role.sh"
-echo
-echo "若要探活，请先准备静态链配置："
-echo "  export OMZ_CONFIG=/path/to/.omz/config.json"
-echo "  $SKILLS_DIR/$MAIN_NAME/scripts/resolve_role.sh planner"
+if [[ "$DRY_RUN" == "true" ]]; then
+  echo "Dry-run complete (zero directories or symlinks created). Pass --apply to write."
+else
+  echo "Install complete."
+fi
+echo "Quick verify (offline):"
+echo "  bash $SKILL_ROOT/scripts/test_resolve_role.sh --offline"
+echo "  node $SKILL_ROOT/scripts/local_routing.mjs discover --adapter zcode --root ~/.zcode"

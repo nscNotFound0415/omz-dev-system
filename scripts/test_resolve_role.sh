@@ -1,100 +1,190 @@
 #!/usr/bin/env bash
-# OMZ 全角色探活脚本自动化测试套件
+# Offline-capable test suite for resolve_role.{sh,mjs} and legacy script safety.
 #
-# 覆盖：参数拒绝（离线）、非同源过滤口径（离线 --print-exclusions）、
-#       四角色真实实探（联网）、非同源真实实探 + JSON 身份一致性（联网）、
-#       身份回填离线单元测试（离线）。
-#
-# 用法: bash scripts/test_resolve_role.sh
+# Usage: bash scripts/test_resolve_role.sh [--offline]
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 S="$SCRIPT_DIR/resolve_role.sh"
+OFFLINE=false
 PASS=0
 FAIL=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --offline) OFFLINE=true ;;
+    *)
+      echo "Error: Unknown argument '$arg'" >&2
+      exit 2 ;;
+  esac
+done
+
+if [[ "$OFFLINE" == "true" ]]; then
+  export OMZ_OFFLINE="1"
+fi
 
 ok()   { echo "PASS  $1"; PASS=$((PASS+1)); }
 bad()  { echo "FAIL  $1"; FAIL=$((FAIL+1)); }
 
-expect_fail() {
+expect_exit() {
+  local expected="$1"; shift
   local desc="$1"; shift
-  if "$@" >/dev/null 2>&1; then bad "$desc (期望非零退出，实际 exit 0)"; else ok "$desc"; fi
+  local rc=0
+  "$@" >/dev/null 2>&1 || rc=$?
+  if [[ "$rc" -eq "$expected" ]]; then
+    ok "$desc (exit $rc)"
+  else
+    bad "$desc (expected exit $expected, got $rc)"
+  fi
 }
 
-echo "================ 1. 参数拒绝（离线，8 项） ================"
-expect_fail "--against 缺值"            "$S" reviewer --against
-expect_fail "--chain 缺值"               "$S" reviewer --chain
-expect_fail "--against 后接 --json"      "$S" reviewer --against --json
-expect_fail "--chain 后接 --json"        "$S" reviewer --chain --json
-expect_fail "--against 空字符串"         "$S" reviewer --against ""
-expect_fail "伪造 agent 名（含 gpt 关键词）" "$S" reviewer --against nonexistent-gpt-executor
-expect_fail "不存在的 agent"              "$S" reviewer --against missing-executor-agent
-expect_fail "非法角色名"                  "$S" auditor
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+mkdir -p "$TMP_DIR/.omz" "$TMP_DIR/.zcode/agents"
+
+cat > "$TMP_DIR/.omz/config.json" <<'EOF'
+{
+  "schemaVersion": 2,
+  "activeChain": "test-offline",
+  "chains": {
+    "test-offline": {
+      "label": "Offline Fixture Chain",
+      "models": {
+        "planner": {
+          "primary": { "provider": "prov-a", "model": "gpt-plan", "pool": "pool-a" },
+          "fallbacks": []
+        },
+        "executor_pool": [
+          { "provider": "antigravity-gemini", "model": "claude-sonnet-4-6", "pool": "pool-b" }
+        ],
+        "deep_pool": [
+          { "provider": "prov-c", "model": "deepseek-deep", "pool": "pool-c" }
+        ],
+        "reviewer": {
+          "primary": { "provider": "antigravity-gemini", "model": "claude-sonnet-4-6", "pool": "pool-b" },
+          "fallbacks": [
+            { "provider": "antigravity-gemini", "model": "gemini-3-pro", "pool": "pool-d" }
+          ]
+        }
+      }
+    }
+  }
+}
+EOF
+
+cat > "$TMP_DIR/.zcode/agents/openspec-executor.md" <<'EOF'
+---
+name: openspec-executor
+model: antigravity-gemini/claude-sonnet-4-6
+tools: [Read, Write, Edit]
+---
+Executor
+EOF
+
+cat > "$TMP_DIR/.zcode/agents/omz-reviewer-gemini.md" <<'EOF'
+---
+name: omz-reviewer-gemini
+model: antigravity-gemini/gemini-3-pro
+tools: [Read]
+---
+Reviewer
+EOF
+
+export HOME="$TMP_DIR"
+export OMZ_CONFIG="$TMP_DIR/.omz/config.json"
+export OMZ_HOST_ROOT="$TMP_DIR"
+
+echo "================ 1. Argument & Boundary Rejections (Exit 2) ================"
+expect_exit 2 "--against missing value"             "$S" reviewer --against --json
+expect_exit 2 "--chain missing value"               "$S" reviewer --chain --json
+expect_exit 2 "--against followed by --json"        "$S" reviewer --against --json
+expect_exit 2 "--chain followed by --json"          "$S" reviewer --chain --json
+expect_exit 2 "--against empty string"              "$S" reviewer --against "" --json
+expect_exit 2 "forged executor name"                "$S" reviewer --against nonexistent-gpt-executor --json
+expect_exit 2 "unknown executor agent"              "$S" reviewer --against missing-executor-agent --json
+expect_exit 2 "invalid role auditor"                "$S" auditor --json
+expect_exit 2 "bare-name mode rejected"             "$S" planner
+expect_exit 2 "forged --context rejected"           "$S" reviewer --json --context "{}"
+expect_exit 2 "forged --confirm-host-context"       "$S" reviewer --json --confirm-host-context
 
 echo
-echo "================ 2. 非同源过滤口径（离线，--print-exclusions） ================"
+echo "================ 2. Offline Non-Same-Family Exclusions (--print-exclusions) ================"
 
-# 2.1 Claude 执行侧：只排除 Claude 系模型，绝不屏蔽整个 antigravity-gemini provider
 OUT="$("$S" reviewer --against antigravity-gemini/claude-sonnet-4-6 --print-exclusions 2>/dev/null)"
 if [[ -z "$OUT" ]]; then
-  bad "--print-exclusions 未产出结果（可能缺少静态链配置）"
+  bad "--print-exclusions produced empty output"
 else
-  FAM="$(echo "$OUT" | jq -r '.executorFamily')"
-  if [[ "$FAM" == "claude" ]]; then ok "Claude 完整身份识别为 claude 家族（未被 provider 名误判）"; else bad "Claude 家族识别错误: $FAM"; fi
-
-  EXCLUDED="$(echo "$OUT" | jq -r '.reviewerCandidates[] | select(.excluded) | "\(.provider)/\(.model)"')"
-  # 真正的判据：排除必须**纯粹按家族**，不得按 provider 整块屏蔽。
-  # 断言每个候选的 excluded 状态恒等于「家族 == 执行侧家族」。
-  MISMATCH="$(echo "$OUT" | jq -r '[.reviewerCandidates[] | select(.excluded != (.family == $ex_family))] | length' --arg ex_family "$FAM")"
-  if [[ "$MISMATCH" == "0" ]]; then
-    ok "排除严格按模型家族判定，未按 provider 整块屏蔽"
+  FAM="$(node -e 'console.log(JSON.parse(process.argv[1]).executorFamily || "")' "$OUT")"
+  if [[ "$FAM" == "claude" ]]; then
+    ok "Claude identity classified as claude (not misread from provider name)"
   else
-    bad "排除口径不一致：有 $MISMATCH 个候选的排除状态与家族判定不符"
+    bad "Claude family classification failed: $FAM"
   fi
 
-  if echo "$EXCLUDED" | grep -qi "claude"; then ok "同族 Claude 候选已全部排除"; else bad "同族 Claude 候选未被排除"; fi
+  MISMATCH="$(node -e '
+    const d = JSON.parse(process.argv[1]);
+    const bad = d.reviewerCandidates.filter(c => c.excluded !== (c.family === d.executorFamily));
+    console.log(bad.length);
+  ' "$OUT")"
+  if [[ "$MISMATCH" == "0" ]]; then
+    ok "exclusions strictly match family without blocking entire provider"
+  else
+    bad "family exclusion mismatch count: $MISMATCH"
+  fi
+
+  HAS_CLAUDE_EXCLUDED="$(node -e '
+    const d = JSON.parse(process.argv[1]);
+    console.log(d.excludedModelPrefixes.some(p => p.includes("claude")) ? "yes" : "no");
+  ' "$OUT")"
+  if [[ "$HAS_CLAUDE_EXCLUDED" == "yes" ]]; then
+    ok "same-family Claude candidate excluded"
+  else
+    bad "same-family Claude candidate not excluded"
+  fi
 fi
 
-# 2.2 默认生效链与 config.activeChain 一致
 OUT3="$("$S" reviewer --against openspec-executor --print-exclusions 2>/dev/null)"
 if [[ -n "$OUT3" ]]; then
-  CH3="$(echo "$OUT3" | jq -r '.chain')"
-  SRC3="$(echo "$OUT3" | jq -r '.chainSource')"
-  CFG_CHAIN="$(node -e '
-    const fs=require("fs"),os=require("os"),path=require("path");
-    const cands=[];
-    if(process.env.OMZ_CONFIG) cands.push(process.env.OMZ_CONFIG);
-    if(process.env.OMZ_HOST_ROOT) cands.push(path.join(process.env.OMZ_HOST_ROOT,".omz","config.json"));
-    cands.push(path.join(process.cwd(),".omz","config.json"));
-    cands.push(path.join(os.homedir(),".omz","config.json"));
-    for(const c of cands){ if(fs.existsSync(c)){ console.log(JSON.parse(fs.readFileSync(c,"utf-8")).activeChain||"core"); process.exit(0);} }
-    process.exit(1);
-  ' 2>/dev/null)"
-  if [[ -z "$CFG_CHAIN" ]]; then
-    ok "默认生效链（$CH3，来源 $SRC3）已解析（跳过与 config.activeChain 的比对：配置不可读）"
-  elif [[ "$CH3" == "$CFG_CHAIN" ]]; then
-    ok "默认生效链与 config.activeChain 一致（$CH3）"
+  CH3="$(node -e 'console.log(JSON.parse(process.argv[1]).chain || "")' "$OUT3")"
+  if [[ "$CH3" == "test-offline" ]]; then
+    ok "active chain matches config.activeChain ($CH3)"
   else
-    bad "默认生效链不一致: $CH3 vs $CFG_CHAIN"
+    bad "active chain mismatch: $CH3"
   fi
 else
-  bad "--print-exclusions 未产出结果"
+  bad "--print-exclusions with openspec-executor produced empty output"
 fi
 
 echo
-echo "================ 3. 独立模式离线确定性测试（13 项，无需密钥） ================"
+echo "================ 3. Legacy Safe Defaults (install.sh & verify_benchmarks.sh) ================"
+NO_DIR="$TMP_DIR/should-not-exist-skills"
+if ZCODE_SKILLS_DIR="$NO_DIR" bash "$SCRIPT_DIR/install.sh" >/dev/null 2>&1 && [[ ! -e "$NO_DIR" ]]; then
+  ok "install.sh defaults to dry-run with zero mkdir"
+else
+  bad "install.sh default dry-run created directory or failed"
+fi
+
+if bash "$SCRIPT_DIR/verify_benchmarks.sh" >/dev/null 2>&1; then
+  ok "verify_benchmarks.sh succeeds offline by default"
+else
+  bad "verify_benchmarks.sh failed in default offline mode"
+fi
+
+echo
+echo "================ 4. Standalone Deterministic Tests ================"
 if node "$SCRIPT_DIR/test_standalone.mjs"; then
-  ok "standalone 离线测试全部通过（逐档实探 / 非同源 / 身份回填 / 失败语义）"
+  ok "test_standalone.mjs passed"
 else
-  bad "standalone 离线测试存在失败项"
+  bad "test_standalone.mjs failed"
 fi
 
 echo
-echo "================ 4. 身份回填确定性离线单元测试 ================"
+echo "================ 5. Identity Backfill Unit Tests ================"
 if node "$SCRIPT_DIR/test_identity_backfill.mjs"; then
-  ok "身份回填离线单元测试全部通过（含 executor/deep 跨 provider 顺延回归）"
+  ok "test_identity_backfill.mjs passed"
 else
-  bad "身份回填离线单元测试存在失败项"
+  bad "test_identity_backfill.mjs failed"
 fi
 
 echo

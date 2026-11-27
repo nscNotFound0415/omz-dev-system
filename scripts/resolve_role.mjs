@@ -1,35 +1,20 @@
 #!/usr/bin/env node
 /**
- * OMZ 全角色解析与非同源实探入口
- * ================================================================
- * 回答一个问题：**这个角色现在该派哪个 agent？**
- * 对 Reviewer 还要额外保证：**与执行侧非同源**。
+ * Legacy Role Resolution Wrapper (`scripts/resolve_role.mjs`).
  *
- * 运行模式（自动选择）：
- *   · **host 模式**：宿主提供了 `scripts/resolve_role_model.mjs`
- *     （带额度探针与熔断感知）→ 委托给它逐档实探。
- *   · **standalone 模式**：没有宿主运行时 → 本技能自带的探活实现直接探，
- *     只依赖一份 `.omz/config.json` 形式的静态链配置 + provider 端点配置。
- *
- * 三条不可动摇的规则：
- *   1. **生效链口径统一**：`--chain` > `$OMZ_CHAIN` > `config.activeChain`。
- *      过滤名单构建、实探执行、身份回填三者必须用**同一套**链。
- *   2. **非同源过滤只排除同族的具体模型**，绝不整块屏蔽 provider：
- *      Antigravity 同时承载 Claude 与 Gemini，屏蔽 provider 会误杀合法候选。
- *   3. **排除发生在实探之前**：先实探再改选会选出未经探活、实际 429 的"健康"法官。
- *
- * 用法：
- *   node resolve_role.mjs <planner|executor|deep|reviewer> [--json]
- *                          [--against <executor_agent_or_model>]
- *                          [--chain <chain-name>] [--print-exclusions]
+ * Refactored for Module E:
+ * - Unified on `ROLE_KEYS` / `roleTiers` (no `models[role]` mismatch).
+ * - Bare-name mode (`resolve_role.mjs <role>` without `--json` / `--print-exclusions`) exits 2.
+ * - Removed `~/agent-new` fallback and fabricated `deriveAgentName`; rejects if no real local
+ *   registered agent with compatible tool permissions exists (exits 2).
+ * - Passes through valid JSON and non-zero exit codes cleanly without leaking secrets or bodies.
  */
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 import process from "node:process";
 import { execFileSync } from "node:child_process";
 
-import { getFamily, normalizeModel, PROVIDER_TO_GATEWAY } from "./lib/families.mjs";
+import { getFamily, normalizeModel } from "./lib/families.mjs";
 import {
   ROLES,
   activeChainName,
@@ -37,20 +22,37 @@ import {
   agentDirs,
   chainModels,
   findAgentModel,
+  hostResolverPath,
   listAgents,
   listChains,
   loadConfig,
   loadProviders,
   locateConfig,
   locateProviderConfig,
-  hostResolverPath
+  roleTiers
 } from "./lib/host.mjs";
-import { backfillIdentity, deriveAgentName, pickAgent } from "./lib/identity.mjs";
+import { backfillIdentity, pickAgent } from "./lib/identity.mjs";
 import { probeCandidates } from "./lib/probe.mjs";
 
-/* ------------------------------------------------------------------ */
-/* 参数解析                                                            */
-/* ------------------------------------------------------------------ */
+const FORBIDDEN_FLAGS = new Set([
+  "--context",
+  "--confirm-host-context",
+  "--dispatch",
+  "--approve-reviewer",
+  "--approve",
+  "--authority",
+  "--grant-authority",
+  "--host-port",
+  "--host-snapshot",
+  "--ticket",
+  "--bypass-review",
+  "--force-dispatch"
+]);
+
+function failArg(msg) {
+  console.error(`Error: ${msg}`);
+  process.exit(2);
+}
 
 function parseArgs(argv) {
   let role = null;
@@ -61,58 +63,54 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const flagName = a.includes("=") ? a.slice(0, a.indexOf("=")) : a;
+    if (FORBIDDEN_FLAGS.has(flagName)) {
+      failArg(`Forbidden privilege flag '${flagName}'`);
+    }
+
     if (a === "--json") {
       jsonOutput = true;
     } else if (a === "--print-exclusions") {
       printExclusions = true;
     } else if (a === "--against") {
       if (i + 1 >= argv.length || argv[i + 1].startsWith("--") || argv[i + 1].trim() === "") {
-        console.error("Error: --against requires a non-empty argument (executor agent or model)");
-        process.exit(1);
+        failArg("--against requires a non-empty argument");
       }
       against = argv[i + 1].trim();
       i++;
     } else if (a === "--chain") {
       if (i + 1 >= argv.length || argv[i + 1].startsWith("--") || argv[i + 1].trim() === "") {
-        console.error("Error: --chain requires a non-empty argument");
-        process.exit(1);
+        failArg("--chain requires a non-empty argument");
       }
       chainArg = argv[i + 1].trim();
       i++;
-    } else if (!a.startsWith("--")) {
+    } else if (!a.startsWith("-")) {
       if (!role) role = a;
-      else {
-        console.error(`Error: Unexpected argument '${a}'`);
-        process.exit(1);
-      }
+      else failArg(`Unexpected argument '${a}'`);
     } else {
-      console.error(`Error: Unknown argument '${a}'`);
-      process.exit(1);
+      failArg(`Unknown argument '${flagName}'`);
     }
   }
 
   if (!role || !ROLES.includes(role)) {
-    console.error(
-      "Usage: resolve_role.mjs <planner|executor|deep|reviewer> " +
-        "[--json] [--print-exclusions] [--against <executor>] [--chain <chain>]"
-    );
-    process.exit(1);
+    failArg("Usage: resolve_role.mjs <planner|executor|deep|reviewer> (--json | --print-exclusions) [--against <executor>] [--chain <chain>]");
   }
+
+  // Breaking migration: bare-name mode is removed and exits 2.
+  if (!jsonOutput && !printExclusions) {
+    failArg("Bare-name mode is removed; pass --json or --print-exclusions (or use local_routing.mjs)");
+  }
+
   return { role, jsonOutput, against, chainArg, printExclusions };
 }
 
-/* ------------------------------------------------------------------ */
-/* 配置辅助                                                            */
-/* ------------------------------------------------------------------ */
-
-/** 判断某个模型标识是否在配置中登记过（容忍计费倍率后缀）。 */
 function modelExistsInConfig(config, modelIdentifier) {
   const target = modelIdentifier.toLowerCase().trim();
   const targetNorm = normalizeModel(target);
   for (const chain of listChains(config)) {
     const models = chainModels(config, chain.name);
-    for (const [configKey, raw] of Object.entries(models || {})) {
-      const entries = Array.isArray(raw) ? raw : [raw?.primary, ...(raw?.fallbacks || [])];
+    for (const r of ROLES) {
+      const entries = roleTiers(models, r);
       for (const e of entries) {
         if (!e) continue;
         if (`${e.provider}/${e.model}`.toLowerCase() === target) return true;
@@ -124,32 +122,39 @@ function modelExistsInConfig(config, modelIdentifier) {
   return false;
 }
 
-/* ------------------------------------------------------------------ */
-/* 主流程                                                              */
-/* ------------------------------------------------------------------ */
-
 async function main() {
   const { role, jsonOutput, against, chainArg, printExclusions } = parseArgs(process.argv.slice(2));
 
   const { configPath, hostRoot, source } = locateConfig();
   if (!fs.existsSync(configPath)) {
-    console.error(
-      `Error: 未找到静态链配置（查找路径: ${configPath}）。\n` +
-        `  请设置 $OMZ_CONFIG 指向 .omz/config.json，或设置 $OMZ_HOST_ROOT 指向宿主仓库根。`
-    );
-    process.exit(1);
+    if (jsonOutput) {
+      console.log(JSON.stringify({ role, available: false, agent: null, error: "CONFIG_NOT_FOUND" }, null, 2));
+    } else {
+      console.error("Error: CONFIG_NOT_FOUND");
+    }
+    process.exit(2);
   }
-  const config = loadConfig(configPath);
+
+  let config;
+  try {
+    config = loadConfig(configPath);
+  } catch {
+    if (jsonOutput) {
+      console.log(JSON.stringify({ role, available: false, agent: null, error: "INVALID_CONFIG" }, null, 2));
+    } else {
+      console.error("Error: INVALID_CONFIG");
+    }
+    process.exit(2);
+  }
 
   const effectiveChain = chainArg || activeChainName(config);
   const chainSource = chainArg ? "cli" : activeChainSource(config);
   const models = chainModels(config, effectiveChain);
-  const tiers = models[role] ? (Array.isArray(models[role]) ? models[role] : [models[role].primary, ...(models[role].fallbacks || [])].filter(Boolean)) : [];
+  const tiers = roleTiers(models, role);
 
   const dirs = agentDirs(hostRoot);
   const agents = listAgents(dirs);
 
-  /* --- 非同源过滤名单 --- */
   const excludePrefixes = [];
   let executorModel = null;
   let executorFamily = null;
@@ -160,21 +165,14 @@ async function main() {
       if (modelExistsInConfig(config, against)) {
         executorModel = against;
       } else {
-        console.error(
-          `Error: Cannot identify executor model or agent '${against}'. ` +
-            `It matches no agent definition and no model registered in the static chain config.`
-        );
-        process.exit(1);
+        failArg(`Cannot identify executor model or agent '${against}'`);
       }
     }
     executorFamily = getFamily(executorModel);
     if (executorFamily === "other") {
-      console.error(`Error: Cannot determine model family for executor '${against}' (model: ${executorModel}).`);
-      process.exit(1);
+      failArg(`Cannot determine model family for executor '${against}'`);
     }
 
-    // 动态枚举当前套链上 Reviewer 的候选档位，逐个判断家族。
-    // 只排除家族相同的**具体模型**（provider/model），绝不整块屏蔽 provider。
     for (const tier of tiers) {
       if (getFamily(tier.model) === executorFamily) {
         excludePrefixes.push(`${tier.provider}/${tier.model}`.toLowerCase());
@@ -222,22 +220,47 @@ async function main() {
     process.exit(0);
   }
 
-  /* --- 实探 --- */
   let result;
   const hostResolver = hostResolverPath(hostRoot);
   if (hostResolver) {
-    result = runHostResolver(hostResolver, { role, chainArg, excludePrefixes });
+    const hostRun = runHostResolver(hostResolver, { role, chainArg, excludePrefixes });
+    if (hostRun.exitCode !== 0) {
+      if (jsonOutput && hostRun.parsed) {
+        console.log(JSON.stringify(hostRun.parsed, null, 2));
+      } else {
+        console.error(`Error: HOST_RESOLVER_FAILED`);
+      }
+      process.exit(hostRun.exitCode);
+    }
+    result = hostRun.parsed;
+    if (!result || !result.available || !result.agent || !agents.some((a) => a.name === result.agent)) {
+      if (jsonOutput) {
+        console.log(JSON.stringify({ role, available: false, agent: null, error: "NO_LOCAL_AGENT" }, null, 2));
+      } else {
+        console.error("Error: NO_LOCAL_AGENT");
+      }
+      process.exit(2);
+    }
   } else {
-    result = await runStandaloneResolver({ role, tiers, providers: loadProviders(locateProviderConfig()), excludePrefixes, agents });
+    result = await runStandaloneResolver({
+      role,
+      tiers,
+      providers: loadProviders(locateProviderConfig()),
+      excludePrefixes,
+      agents
+    });
   }
 
   if (!result || !result.available || !result.agent) {
+    const code = result?.exitCode || 1;
+    const outObj = { ...(result || { role, available: false, agent: null }) };
+    delete outObj.exitCode;
     if (jsonOutput) {
-      console.log(JSON.stringify(result || { role, available: false, agent: null }, null, 2));
+      console.log(JSON.stringify(outObj, null, 2));
     } else {
       console.error(`Error: No available agent found for role '${role}'`);
     }
-    process.exit(1);
+    process.exit(code);
   }
 
   backfillIdentity(result, models, role);
@@ -251,55 +274,97 @@ async function main() {
     result.excluded_model_prefixes = [...new Set(excludePrefixes)];
   }
 
-  if (jsonOutput) {
-    console.log(JSON.stringify(result, null, 2));
-  } else {
-    console.log(result.agent);
-  }
+  console.log(JSON.stringify(result, null, 2));
 }
 
-/** 委托宿主的 resolve_role_model.mjs（它自带额度探针与熔断感知）。 */
 function runHostResolver(hostResolver, { role, chainArg, excludePrefixes }) {
   const args = [hostResolver, role, "--probe", "--json"];
   if (chainArg) args.push("--chain", chainArg);
   for (const prefix of new Set(excludePrefixes)) args.push(`--exclude-model-prefix=${prefix}`);
 
-  const raw = execFileSync("node", args, { encoding: "utf-8" });
-  return JSON.parse(raw);
+  try {
+    const raw = execFileSync("node", args, { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
+    return { exitCode: 0, parsed: JSON.parse(raw) };
+  } catch (err) {
+    let parsed = null;
+    if (typeof err?.stdout === "string" && err.stdout.trim().length > 0) {
+      try {
+        parsed = JSON.parse(err.stdout);
+      } catch {
+        parsed = null;
+      }
+    }
+    return { exitCode: typeof err?.status === "number" && err.status !== 0 ? err.status : 1, parsed };
+  }
 }
 
-/** 独立实探：不经宿主解析器，直接对候选档位逐档发探活请求。 */
 async function runStandaloneResolver({ role, tiers, providers, excludePrefixes, agents }) {
   const excluded = new Set(excludePrefixes);
-  const candidates = tiers
+  const nonExcluded = tiers
     .map((t, i) => ({ ...t, __tier: i }))
     .filter((t) => !excluded.has(`${t.provider}/${t.model}`.toLowerCase()));
 
-  if (candidates.length === 0) {
-    return { role, available: false, agent: null, tier: null, probes: [], reason: "所有候选档位均被非同源过滤排除" };
+  if (nonExcluded.length === 0) {
+    return {
+      role,
+      available: false,
+      agent: null,
+      tier: null,
+      probes: [],
+      reason: "NO_INDEPENDENT_CANDIDATE",
+      exitCode: 3
+    };
   }
 
-  const { tier, probe, probes } = await probeCandidates(candidates, providers);
+  const withRealAgent = nonExcluded
+    .map((t) => ({
+      tierDef: t,
+      agentName: pickAgent(agents, role, t.provider, t.model)
+    }))
+    .filter((x) => x.agentName !== null);
+
+  if (withRealAgent.length === 0) {
+    return {
+      role,
+      available: false,
+      agent: null,
+      tier: null,
+      probes: [],
+      reason: "NO_LOCAL_AGENT",
+      exitCode: 2
+    };
+  }
+
+  const { tier, probe, probes } = await probeCandidates(
+    withRealAgent.map((x) => x.tierDef),
+    providers
+  );
   if (!tier) {
-    return { role, available: false, agent: null, tier: null, probes, reason: "所有候选档位实探失败" };
+    return {
+      role,
+      available: false,
+      agent: null,
+      tier: null,
+      probes,
+      reason: "PROBE_FAILED",
+      exitCode: 1
+    };
   }
 
-  const picked = pickAgent(agents, role, tier.provider, tier.model);
-  const agent = picked || deriveAgentName(role, tier.provider, tier.model);
-
+  const matched = withRealAgent.find((x) => x.tierDef.__tier === tier.__tier);
   return {
     role,
     available: true,
     tier: tier.__tier,
     provider: tier.provider,
     model: tier.model,
-    agent,
+    agent: matched.agentName,
     probe,
     probes
   };
 }
 
-main().catch((err) => {
-  console.error("Error:", err?.message || err);
+main().catch(() => {
+  console.error("Error: INTERNAL_ERROR");
   process.exit(1);
 });

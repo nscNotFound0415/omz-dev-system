@@ -1,139 +1,100 @@
 # 架构说明
 
-本技能分两层：**规范层**（`SKILL.md` + `references/`）与**工具层**（`scripts/`）。
-前者完全自包含、可单独阅读；后者是把规范里的关键铁律变成可执行、可测试的代码。
+本技能分两层：**规范层**（`SKILL.md` + `references/`）与**工具层**（`scripts/` + `tests/`）。
+工具层采用严格的两路径架构与模块化分层（Module A–F），将「公开只读建议（Path P）」与「可信宿主隔离派发（Path H）」在代码与契约层面彻底分离。
 
 ---
 
 ## 一、规范层：知识分层与渐进披露
 
-`SKILL.md` 只保留**路由信息**与**高频速查**；细则按主题下沉到 `references/`。
-智能体按需加载，不必每次都吃进全量规则。
+`SKILL.md` 只保留**核心闭环**、**四角色权能速查**与**CLI 入口**；细则按主题下沉到 `references/`，按需加载。
 
 | 层级 | 内容 | 加载时机 |
 | :--- | :--- | :--- |
-| `SKILL.md` | 四角色权能矩阵、五阶段闭环图、四大铁律速查、派发命令 | 技能被触发时 |
-| `references/*.md` | 细则、协议、模板、证据索引 | 当前任务确实需要时 |
-
-**为什么不做成单文件**：智能体每次触发技能都要读入口。单文件会让无关内容反复占用上下文，
-且把「规范」与「教程」混在一起，读者分不清哪条是铁律、哪条是示例。
+| `SKILL.md` | 四角色权能矩阵、两路径边界、四大铁律速查、CLI 命令 | 技能被触发时 |
+| `references/*.md` | 职责细则、开发流、GRILL-ME 协议、静态排序铁律、证据索引、派发模板 | 当前任务确实需要时 |
 
 ---
 
-## 二、工具层：四角色协作状态机
+## 二、核心架构边界：Path P 与 Path H 分离
 
+```text
+  [本地 ~/.zcode / --root] ──(只读有界扫描)──▶ Module B (discovery / adapters)
+                                                       │ Inventory
+                                                       ▼
+  [Policy / Manifest 补缺] ─────────────────▶ Module C (static_ranking)
+                                                       │ Plan (NFC + UTF-8 字节确定)
+                         ┌─────────────────────────────┴─────────────────────────────┐
+                         ▼                                                           ▼
+      Path P：公开 CLI (Module E: local_routing.mjs)              Path H：可信宿主控制面 (Module D: host_router.mjs)
+      - 永远 advisory-only                                         - 仅在受保护宿主进程内通过 hostPort 闭包运行
+      - dispatchable = false                                       - 读取宿主受保护批准副本与全量 Actual 调度记录
+      - reviewerAcceptance = "unavailable"                         - 缺少隔离时返回 HOST_CONTROL_UNAVAILABLE
+      - 伪造 --context / 高权参数直接退出 2                        - 门禁全通 + 宿主实探 passed 后才原子 spawn
 ```
-       [用户需求]
-            │
-            ▼
-   ┌─────────────────┐
-   │ 1. 探活派发     │  resolve_role.sh planner
-   │    Planner 规划 │  实探 HTTP 200 才算可用
-   └────────┬────────┘
-            │ proposal / design / specs / tasks
-            ▼
-   ┌─────────────────┐
-   │ 2. GRILL-ME 审问│  十类必问，未答项=停报
-   │    与方案修订   │  实测证据闭环，消除伪兜底
-   └────────┬────────┘
-            │ 审问清零
-            ▼
-   ┌─────────────────┐
-   │ 3. 探活派发     │  resolve_role.sh executor
-   │    工蜂编码实现 │  常规→Executor，疑难→Deep
-   └────────┬────────┘
-            │ Git Diff + 测试退出码
-            ▼
-   ┌─────────────────┐
-   │ 4. 探活派发     │  resolve_role.sh reviewer --against <executor>
-   │    法官独立验收 │  强制非同源 + 逐档实探
-   └────────┬────────┘
-            ├── [通过] ── 合并交付
-            └── [打回] ── 工蜂返工（连续 3 次打回熔断 BLOCKED）
-```
+
+### 真实宿主隔离状态披露
+- 截至当前版本，真实 ZCode（以及 WorkBuddy）宿主尚未接入或提供工蜂不可读/不可调用的独立控制面隔离证据；
+- 因此当前交付的真实可独立验收能力仅限 **Path P（公开建议 CLI）** 与 **假宿主参考验收套件（验证 Path H 接口契约，不代表真实 ZCode 控制面已完成隔离）**。
 
 ---
 
-## 三、派发工具的内部结构
+## 三、模块化代码结构（Module A–F）
 
-```
+```text
 scripts/
-├── resolve_role.sh              # 薄包装，转交给 .mjs
-├── resolve_role.mjs             # 主入口：参数解析 → 过滤 → 实探 → 回填 → 输出
-├── lib/
-│   ├── host.mjs                 # 宿主发现、静态链读取、生效链口径（唯一实现）
-│   ├── families.mjs             # 模型族系判定 + provider→网关映射
-│   ├── probe.mjs                # 独立探活实现（OpenAI Chat Completions）
-│   └── identity.mjs             # 身份回填 + agent 解析
-└── materialize_agents.mjs       # 按静态链物化派生 agent
+├── local_routing.mjs                  # Module E: Path P 公开 CLI（discover / generate / validate / resolve）
+├── resolve_role.sh / .mjs             # Module E: 兼容包装器（统一 roleTiers，裸名字模式退出 2）
+├── materialize_agents.mjs             # Module E: 仅输出草案（零默认落盘）
+├── install.sh                         # Module E: 默认 dry-run（零 mkdir），--apply 才写入
+├── verify_benchmarks.sh               # Module E: 默认离线，外网检查需显式授权
+└── lib/
+    ├── routing_contract.mjs           # Module A: 冻结契约 schemaVersion=1、重复键拒绝、NFC/UTF-8 规范序列化
+    ├── discovery.mjs                  # Module B: 有界只读发现协调器与模型去重
+    ├── adapters/
+    │   ├── zcode.mjs                  # Module B: ZCode agents/*.md 与 opt-in 三形态 provider_config.json 投影
+    │   └── manifest.mjs               # Module B: generic-manifest / declared 补缺适配器
+    ├── static_ranking.mjs             # Module C: 确定性静态排序、W1/W2 两池降级、静态非同源排除
+    ├── reviewer_guard.mjs             # Module D: 全 Actual 集合非同源排除、完备性/静止态/沙箱守卫
+    ├── host_router.mjs                # Module D: createHostRouter(hostPort) 受控派发状态机
+    ├── probe.mjs                      # Module E: 显式 --probe --allow-network 受控探活
+    └── {host,families,identity}.mjs   # Module E: 共享 ROLE_KEYS/roleTiers、剥前缀族系判定、身份解析
 ```
-
-### 3.1 三条不可动摇的规则
-
-**R1 · 生效链口径必须唯一。**
-`--chain` > `$OMZ_CHAIN` > `config.activeChain`。
-过滤名单构建、实探执行、身份回填三者必须用**同一套**链 ——
-若包装层自行实现生效链判断，在 `$OMZ_CHAIN` 覆盖时会出现「过滤用 A 链、实探用 B 链」的
-分叉，非同源过滤直接失效。所以生效链判定只写在 `lib/host.mjs` 一处。
-
-**R2 · 族系判定必须先剥 provider 前缀。**
-`antigravity-gemini/claude-sonnet-4-6` 的 provider 名里含 `gemini`。
-按整串做关键词匹配会把它误判成 Gemini 家族 → 同源 Claude 候选没被排除 → 同源自审发生。
-
-**R3 · 排除发生在实探之前，且只排同族具体模型。**
-- 先探活再改选，会选出「静态链看着可用、实际返回 429」的假健康法官；
-- 按 provider 整块屏蔽会误杀同 provider 的其它族系候选（Antigravity 同时承载 Claude 与 Gemini）。
-
-### 3.2 身份回填为什么必须存在
-
-底层解析器在实探顺延时只更新 `agent / model / tier / probe / probes`，
-**不更新** `gateway` 与 `desc`。不补这一步，最终 JSON 会变成这样：
-
-```json
-{
-  "agent": "omz-reviewer-ds",      // ← 顺延后的档位
-  "model": "deepseek-flash",        // ← 顺延后的档位
-  "gateway": "cpa",                 // ← 初始档位（错）
-  "desc": "备选 1：Codex Plus 池…"  // ← 初始档位（错）
-}
-```
-
-调用方无法据此派发或审计。因此 `backfillIdentity()` 按最终 `tier` 索引回配置原始定义，
-重建 `provider / model / gateway / desc / pool / thoughtLevel`。
-
-**这里还有一个更隐蔽的坑**：配置里 `executor` 的键是 `executor_pool`、`deep` 的键是 `deep_pool`。
-用 `models[role]` 取档位会静默返回空数组，回填被跳过 —— 缺陷不报错，只是悄悄生效。
-所以档位读取必须走 `ROLE_KEYS` 映射。
 
 ---
 
-## 四、测试策略
+## 四、关键设计原则与边界防护
 
-三层测试，覆盖面从「确定性强」到「依赖线上状态」：
+### R1 · 冻结契约与规范字节确定性（Module A）
+- `routing_contract.mjs` 对全部 13 类文档强制 `schemaVersion: 1`、严格字段白名单、小写 SHA-256 哈希、NFC 非空 ID 与重复 JSON 键拒绝。
+- `canonicalBytes` 输出 UTF-8/LF、NFC 规范化、整数分数 `0..5`、UTF-8 字节序键排序（严禁 `localeCompare` 或目录遍历序），保证跨 Linux/Windows `Plan` 逐字节一致，且 `Plan` 不含路径、时钟或探活结果。
 
-| 层 | 文件 | 覆盖 | 是否联网 | 是否需要密钥 |
-| :--- | :--- | :--- | :--- | :--- |
-| 离线确定性 | `test_standalone.mjs` | 逐档实探顺延、非同源过滤、身份回填、失败语义、参数拒绝 | 否（本地假上游） | 否 |
-| 离线单元 | `test_identity_backfill.mjs` | 角色键映射、跨 provider 顺延后的身份重建 | 否 | 否 |
-| 集成 | `test_resolve_role.sh` | 汇总上面两组 + 真实四角色探活 | 部分 | 部分 |
+### R2 · 有界只读投影与凭据隔离（Module B）
+- ZCode 默认根 `os.homedir()/.zcode`，显式 `--root` 完全替换（绝不叠加 `HOME`/`cwd`/环境变量路径），限制单文件 `≤ 1 MiB`、frontmatter `≤ 64 KiB`、总文件 `≤ 10000`，并以 `realpath` 拦截 symlink/Windows 重解析点越界（退出 `5` / `PATH_OUTSIDE_ROOT`）。
+- `<root>/v2/provider_config.json` 默认**不读取**；仅在显式 `--allow-metadata-projection` 时内存解析并立即白名单投影 `providerId`（兼容 `FZ2a`/`FZ2b`/`FZ2c` 三形态），绝不复制/日志输出凭据或原始异常（明确披露 GC 不保证清零，非流式）。
+- `declaredAccess` 仅反映 `tools` 声明（`Write`/`Edit` → `write-capable`；仅 `Bash` → `shell-capable`，绝不误判为只读；仅 `Read` → `read-declared`），绝不作为真实宿主沙箱证明。
 
-**为什么核心测试要离线**：如果非同源过滤的测试依赖真实额度和真实冷却状态，
-它就只能在「恰好某个模型额度耗尽」时才跑到那条路径 —— 覆盖率不可控，CI 里也不稳定。
-用本地假上游可以**确定性地**构造「第 0 档 429、第 1 档 200」的场景。
+### R3 · 四池优先、两池降级与静态非同源（Module C）
+- 排序元组：Planner/Deep/Reviewer `(capability desc, cost asc, capacity desc)`；Executor `(capacity desc, cost asc, capability desc)`；Planner 成本未知或超 `plannerCostLimit`（默认 `3`）判不合格；同分按 NFC + 无符号 UTF-8 字节序决胜。
+- `Pool` 授权遵循 `deny` 优先、空范围不匹配任何对象、未匹配为 `unknown`；`provider !== pool`；支持 W1（未授权企业池拒绝，`missingPools: 3`）与 W2（两池合规共享，需精确 `role × modelRef` `poolExceptions`，标 `degraded: true, poolCompliant: false, staticEligible: true`）。
+- 静态生成时 Reviewer 排除 `Planner`/`Executor`/`Deep` 可达档族系并集；空差集标记 `staticEligible: false`（`NO_INDEPENDENT_REVIEWER`）。
 
-假上游有个坑值得记下来：server 与被测代码**同进程**时，测试必须用异步 spawn。
-同步 `execFileSync` 会阻塞事件循环，HTTP 连接根本进不来，表现为「探活超时」——
-那是测试写法的问题，不是被测代码的缺陷。
+### R4 · 全实际集合守卫与冻结链（Module D）
+- `reviewer_guard.mjs` 检查 `HostSnapshot.executions` 的**全部** `Actual` 记录（含辅助 Agent、自定义 `roleLabel`、失败、取消、子调用），出现未知身份/族系、断链 `parentId`、`coverage !== "complete"`、`quiescent !== true` 或 `started`/`unknown` 状态立即阻断派发。
+- `host_router.mjs` 强制角色专属前提：Planner 初始允许空执行与空 `specApproval`；Executor/Deep 需当前任务宿主批准的 `specApproval` 与 `workspace-scoped` 写权限；Reviewer 需绑定 `artifactHash`、`specApproval` 与真实 `read-only` 沙箱。每轮运行冻结 `frozenHashes` 与 `chainId`，`revision` 变更或配置哈希不匹配立即阻断不派发，Reviewer 末档耗尽返回 `CHAIN_EXHAUSTED`（绝不找链外法官）。
 
 ---
 
-## 五、依赖策略
+## 五、六层离线测试与两平台 CI
 
-**零打包**：技能目录不含 `node_modules` 或虚拟环境，只有声明文件。
+| 测试套件 | 模块 | 覆盖内容 | 网络/密钥 |
+| :--- | :---: | :--- | :---: |
+| `tests/routing-contract.test.mjs` | A | 13 类 Schema 校验、重复键/伪造源拒绝、golden 字节摘要 | 否 |
+| `tests/routing-discovery.test.mjs` | B | `FZ1`/`FZ2a-c`、全部边界 fixture、`tools` 映射、凭据哨兵审计 | 否 |
+| `tests/routing-ranking.test.mjs` | C | 四池排序、W1/W2、绑定冲突/歧义、NFC/UTF-8 跨 OS 确定性、C6 | 否 |
+| `tests/routing-host.test.mjs` | D | 假宿主 D1–D6：工蜂伪造隔离、全 `Actual` 守卫、沙箱、冻结链 | 否（假探针） |
+| `tests/routing-cli.test.mjs` | E | `local_routing.mjs` E1–E3、loopback 实探、秘密脱敏、旧包装器兼容 | 否（loopback） |
+| `tests/routing-e2e.test.mjs` | F | F1–F3 跨进程发现→假宿主派发、跨进程伪造攻击、W1/W2、零副作用 | 否（loopback） |
+| `scripts/test_standalone.mjs` / `test_identity_backfill.mjs` / `test_resolve_role.sh --offline` | E | 旧接口离线确定性回归 | 否 |
 
-- CLI 工具优先用 `npx` 免安装调用（`npx @fission-ai/openspec ...`）；
-- 项目级依赖由执行工蜂在项目根目录按需自装；
-- 技能目录体积维持在百 KB 量级。
-
-**零密钥入库**：`provider_config.json` 含 API 密钥，只在运行时从用户目录读取，
-本仓库不含、也不接受任何密钥。
+CI（`.github/workflows/ci.yml`）在 **Ubuntu 与 Windows（Node 20）** 上强制离线运行全部 JS 测试，并在 Ubuntu 运行 `bash scripts/test_resolve_role.sh --offline` 与仓库自检。

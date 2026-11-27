@@ -1,16 +1,12 @@
 #!/usr/bin/env node
 /**
- * 独立模式（standalone）的离线确定性测试
- * ---------------------------------------------------------------
- * 本测试**不联网、不需要任何密钥**：它启动一个本地假上游（mock provider），
- * 用一份最小静态链配置驱动解析器，验证：
+ * Standalone mode deterministic offline tests (Module E).
  *
- *   1. 逐档实探：假上游对第 0 档返回 429，第 1 档返回 200 → 解析器应顺延到第 1 档；
- *   2. 非同源过滤：排除名单在**实探之前**生效，被排除的档位根本不会收到请求；
- *   3. 身份回填：最终 JSON 的 provider/model/gateway/desc 与选中档位一致；
- *   4. 失败语义：全部档位都失败时，退出码为 1 而不是 0。
- *
- * 跑法：node scripts/test_standalone.mjs
+ * - Runs completely offline against an in-process loopback mock server.
+ * - Uses real temporary `.zcode/agents/*.md` files (never fabricates derived agents).
+ * - Verifies sequential probe fallback, pre-probe family exclusion, identity backfill,
+ *   rejection of missing/unknown-tool agents (exit 2), bare-name mode exit 2,
+ *   forged flag rejection (exit 2), and secret redaction.
  */
 
 import * as fs from "node:fs";
@@ -19,11 +15,13 @@ import * as path from "node:path";
 import http from "node:http";
 import process from "node:process";
 import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-const SCRIPT_DIR = path.dirname(new URL(import.meta.url).pathname);
+const __filename = fileURLToPath(import.meta.url);
+const SCRIPT_DIR = path.dirname(__filename);
 const RESOLVE = path.join(SCRIPT_DIR, "resolve_role.mjs");
 
 let pass = 0;
@@ -31,14 +29,8 @@ let fail = 0;
 const ok = (m) => { console.log(`PASS  ${m}`); pass++; };
 const bad = (m) => { console.log(`FAIL  ${m}`); fail++; };
 
-/** 收到请求就记下来，用于断言"被排除的档位根本没被请求"。 */
 const requested = [];
 
-/**
- * 启动假上游：
- *   - 模型 `gpt-6.2-sol`   → 429（模拟额度耗尽）
- *   - 模型 `claude-haiku-5-5` → 200（健康）
- */
 function startMockProvider() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
@@ -47,7 +39,7 @@ function startMockProvider() {
       req.on("end", () => {
         let model = "";
         try { model = JSON.parse(body || "{}").model || ""; } catch { /* ignore */ }
-        requested.push({ path: req.url, model });
+        requested.push({ path: req.url, model, auth: req.headers.authorization || "" });
         if (model.includes("gpt")) {
           res.writeHead(429, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: { message: "mock quota exhausted" } }));
@@ -69,14 +61,13 @@ function startMockProvider() {
   });
 }
 
-/** 写一份最小静态链配置。 */
 function writeFixtureConfig(dir, baseUrl) {
   const cfg = {
     schemaVersion: 2,
     activeChain: "test",
     chains: {
       test: {
-        label: "测试链",
+        label: "Test Chain",
         models: {
           reviewer: {
             primary: {
@@ -84,7 +75,7 @@ function writeFixtureConfig(dir, baseUrl) {
               model: "gpt-6.2-sol",
               pool: "pool_a",
               thoughtLevel: "high",
-              desc: "首选：模拟额度耗尽的档位"
+              desc: "Primary: simulated 429 tier"
             },
             fallbacks: [
               {
@@ -92,7 +83,7 @@ function writeFixtureConfig(dir, baseUrl) {
                 model: "claude-haiku-5-5",
                 pool: "pool_b",
                 thoughtLevel: "high",
-                desc: "备选 1：模拟健康的 Claude 档位"
+                desc: "Fallback 1: simulated healthy Claude tier"
               }
             ]
           },
@@ -102,7 +93,7 @@ function writeFixtureConfig(dir, baseUrl) {
               model: "claude-haiku-5-5",
               pool: "pool_b",
               thoughtLevel: "high",
-              desc: "规划首选"
+              desc: "Planner primary"
             },
             fallbacks: []
           },
@@ -112,16 +103,16 @@ function writeFixtureConfig(dir, baseUrl) {
               model: "claude-haiku-5-5",
               pool: "pool_b",
               thoughtLevel: "high",
-              desc: "工蜂首选"
+              desc: "Executor primary (intentionally missing local agent)"
             }
           ],
           deep_pool: [
             {
-              provider: "mock-b",
-              model: "claude-haiku-5-5",
-              pool: "pool_b",
+              provider: "mock-a",
+              model: "gpt-6.2-sol",
+              pool: "pool_a",
               thoughtLevel: "high",
-              desc: "深度首选"
+              desc: "Deep primary (agent has unknown tools)"
             }
           ]
         }
@@ -132,6 +123,37 @@ function writeFixtureConfig(dir, baseUrl) {
   fs.mkdirSync(omzDir, { recursive: true });
   fs.writeFileSync(path.join(omzDir, "config.json"), JSON.stringify(cfg, null, 2), "utf-8");
 
+  const agentsDir = path.join(dir, ".zcode", "agents");
+  fs.mkdirSync(agentsDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(agentsDir, "omz-reviewer-mock-a.md"),
+    "---\nname: omz-reviewer-mock-a\nmodel: mock-a/gpt-6.2-sol\ntools: [Read]\n---\nReviewer A\n",
+    "utf-8"
+  );
+  fs.writeFileSync(
+    path.join(agentsDir, "omz-reviewer-mock-b.md"),
+    "---\nname: omz-reviewer-mock-b\nmodel: mock-b/claude-haiku-5-5\ntools: [Read]\n---\nReviewer B\n",
+    "utf-8"
+  );
+  // Bash-only reviewer must NOT be accepted as read-only:
+  fs.writeFileSync(
+    path.join(agentsDir, "omz-reviewer-bash-only.md"),
+    "---\nname: omz-reviewer-bash-only\nmodel: mock-b/claude-haiku-5-5\ntools: [Read, Bash]\n---\nBash reviewer\n",
+    "utf-8"
+  );
+  fs.writeFileSync(
+    path.join(agentsDir, "omz-planner-mock-b.md"),
+    "---\nname: omz-planner-mock-b\nmodel: mock-b/claude-haiku-5-5\ntools: [Read, Write, Edit]\n---\nPlanner B\n",
+    "utf-8"
+  );
+  // Unknown tools agent must NOT be allowed:
+  fs.writeFileSync(
+    path.join(agentsDir, "omz-deep-unknown.md"),
+    "---\nname: omz-deep-unknown\nmodel: mock-a/gpt-6.2-sol\ntools: [CustomTool]\n---\nDeep unknown\n",
+    "utf-8"
+  );
+
   const providers = {
     schemaVersion: 1,
     config: {
@@ -140,12 +162,12 @@ function writeFixtureConfig(dir, baseUrl) {
           {
             providerId: "mock-a",
             providerName: "Mock A",
-            config: { access: { type: "api-key", apiKey: "mock-key-a" }, api: { baseUrl } }
+            config: { access: { type: "api-key", apiKey: "SYNTHETIC_SECRET_KEY_A" }, api: { baseUrl } }
           },
           {
             providerId: "mock-b",
             providerName: "Mock B",
-            config: { access: { type: "api-key", apiKey: "mock-key-b" }, api: { baseUrl } }
+            config: { access: { type: "api-key", apiKey: "SYNTHETIC_SECRET_KEY_B" }, api: { baseUrl } }
           }
         ]
       }
@@ -156,18 +178,13 @@ function writeFixtureConfig(dir, baseUrl) {
   return { configPath: path.join(omzDir, "config.json"), providerPath };
 }
 
-/**
- * 以异步方式调用解析器。
- * 必须异步：假上游 HTTP server 跑在当前进程里，若用同步 spawn 会阻塞事件循环，
- * 连接根本进不来，表现为探活超时 —— 那不是被测代码的缺陷，是测试写法的问题。
- */
 async function runResolve(env, args) {
   try {
-    const { stdout } = await execFileAsync("node", [RESOLVE, ...args], {
+    const { stdout, stderr } = await execFileAsync("node", [RESOLVE, ...args], {
       encoding: "utf-8",
       env: { ...process.env, ...env }
     });
-    return { code: 0, out: stdout };
+    return { code: 0, out: stdout, err: stderr || "" };
   } catch (err) {
     return { code: err.code ?? err.status ?? 1, out: err.stdout || "", err: err.stderr || "" };
   }
@@ -178,74 +195,99 @@ async function main() {
   const mock = await startMockProvider();
   const { configPath, providerPath } = writeFixtureConfig(tmp, mock.baseUrl);
   const env = {
+    HOME: tmp,
+    USERPROFILE: tmp,
     OMZ_CONFIG: configPath,
     OMZ_PROVIDER_CONFIG: providerPath,
-    // 避免解析器找到宿主的 resolve_role_model.mjs，强制走 standalone 分支
     OMZ_HOST_ROOT: tmp
   };
 
   try {
-    /* --- 1. 逐档实探 + 顺延 --- */
+    /* --- 1. Sequential probe + fallback + real agent pick + secret redaction --- */
     requested.length = 0;
     const r1 = await runResolve(env, ["reviewer", "--json"]);
     if (r1.code !== 0) {
-      bad(`reviewer 解析失败，退出码 ${r1.code}: ${r1.err}`);
+      bad(`reviewer resolve failed, code=${r1.code}: ${r1.err}`);
     } else {
       const j = JSON.parse(r1.out);
-      if (j.mode === "standalone") ok("无宿主运行时时自动进入 standalone 模式");
-      else bad(`模式错误: ${j.mode}`);
-      if (j.tier === 1) ok("第 0 档 429 后自动顺延到第 1 档");
-      else bad(`未顺延，tier=${j.tier}`);
-      if (j.model === "claude-haiku-5-5") ok("选中模型为健康的 claude-haiku-5-5");
-      else bad(`选中模型错误: ${j.model}`);
-      if (j.gateway === "mock-b") ok("gateway 由 provider 推导（mock-b）");
-      else bad(`gateway 错配: ${j.gateway}`);
-      if (j.desc === "备选 1：模拟健康的 Claude 档位") ok("desc 回填自配置原始定义");
-      else bad(`desc 错配: ${j.desc}`);
-      if (j.probe?.ok === true) ok("最终档位带实探通过证据");
-      else bad("最终档位缺少实探证据");
+      if (j.mode === "standalone") ok("standalone mode entered without host resolver");
+      else bad(`unexpected mode: ${j.mode}`);
+      if (j.tier === 1) ok("tier 0 429 fell back to tier 1");
+      else bad(`did not fall back, tier=${j.tier}`);
+      if (j.model === "claude-haiku-5-5") ok("selected healthy model claude-haiku-5-5");
+      else bad(`wrong model: ${j.model}`);
+      if (j.agent === "omz-reviewer-mock-b") ok("selected real read-declared agent omz-reviewer-mock-b (no Bash-only or fabricated name)");
+      else bad(`unexpected agent: ${j.agent}`);
+      if (j.gateway === "mock-b") ok("gateway defaults to providerId without author table (mock-b)");
+      else bad(`wrong gateway: ${j.gateway}`);
+      if (j.desc === "Fallback 1: simulated healthy Claude tier") ok("desc backfilled from config");
+      else bad(`wrong desc: ${j.desc}`);
+      if (j.probe?.ok === true) ok("probe passed evidence attached");
+      else bad("missing probe ok evidence");
       const models = requested.map((r) => r.model);
       if (models[0] === "gpt-6.2-sol" && models[1] === "claude-haiku-5-5") {
-        ok("实探顺序为链上顺序（第 0 档先试，再试第 1 档）");
+        ok("probe order followed chain tiers");
       } else {
-        bad(`实探顺序异常: ${JSON.stringify(models)}`);
+        bad(`unexpected probe order: ${JSON.stringify(models)}`);
+      }
+      if (!r1.out.includes("SYNTHETIC_SECRET_KEY") && !r1.err.includes("SYNTHETIC_SECRET_KEY")) {
+        ok("no credentials leaked in stdout/stderr");
+      } else {
+        bad("credential leaked in output");
       }
     }
 
-    /* --- 2. 非同源过滤在实探之前生效 --- */
+    /* --- 2. Pre-probe non-same-family filtering --- */
     requested.length = 0;
     const r2 = await runResolve(env, ["reviewer", "--against", "gpt-6.2-sol", "--json"]);
     if (r2.code !== 0) {
-      bad(`非同源解析失败，退出码 ${r2.code}: ${r2.err}`);
+      bad(`non-same-family resolve failed, code=${r2.code}: ${r2.err}`);
     } else {
       const j = JSON.parse(r2.out);
-      if (j.model === "claude-haiku-5-5") ok("非同源过滤后选中非同族模型");
-      else bad(`非同源过滤失效，选中 ${j.model}`);
+      if (j.model === "claude-haiku-5-5") ok("non-same-family filter selected non-gpt model");
+      else bad(`wrong model: ${j.model}`);
       const models = requested.map((r) => r.model);
-      if (!models.some((m) => m.includes("gpt"))) ok("被排除的同族档位根本没收到探活请求");
-      else bad(`同族档位仍被探活: ${JSON.stringify(models)}`);
+      if (!models.some((m) => m.includes("gpt"))) ok("excluded same-family tier received zero probe requests");
+      else bad(`excluded tier was probed: ${JSON.stringify(models)}`);
       if (Array.isArray(j.excluded_model_prefixes) && j.excluded_model_prefixes.length === 1) {
-        ok("排除名单只含同族具体模型（未屏蔽整个 provider）");
+        ok("excluded_model_prefixes contains only same-family model");
       } else {
-        bad(`排除名单异常: ${JSON.stringify(j.excluded_model_prefixes)}`);
+        bad(`unexpected excluded_model_prefixes: ${JSON.stringify(j.excluded_model_prefixes)}`);
       }
     }
 
-    /* --- 3. 打印过滤口径（离线，不发请求） --- */
+    /* --- 3. Offline --print-exclusions --- */
     requested.length = 0;
     const r3 = await runResolve(env, ["reviewer", "--against", "gpt-6.2-sol", "--print-exclusions"]);
     if (r3.code === 0 && requested.length === 0) {
       const j = JSON.parse(r3.out);
       if (j.executorFamily === "gpt" && j.reviewerCandidates.length === 2) {
-        ok("--print-exclusions 离线输出过滤口径");
+        ok("--print-exclusions emitted offline exclusion plan with 0 requests");
       } else {
-        bad(`过滤口径输出异常: ${JSON.stringify(j).slice(0, 200)}`);
+        bad(`unexpected --print-exclusions output: ${JSON.stringify(j).slice(0, 200)}`);
       }
     } else {
-      bad(`--print-exclusions 失败，退出码 ${r3.code}`);
+      bad(`--print-exclusions failed, code=${r3.code}`);
     }
 
-    /* --- 4. 全档位失败 → 退出码 1 --- */
+    /* --- 4. Missing real local agent or unknown-tools agent rejected with exit 2 --- */
+    const rNoAgent = await runResolve(env, ["executor", "--json"]);
+    const rUnknownTools = await runResolve(env, ["deep", "--json"]);
+    if (rNoAgent.code === 2 && rUnknownTools.code === 2) {
+      ok("missing local agent and unknown-tool agent rejected with exit 2 (no fabricated names)");
+    } else {
+      bad(`expected exit 2 for missing/unknown agent, got ${rNoAgent.code}/${rUnknownTools.code}`);
+    }
+
+    /* --- 5. Bare-name mode rejected with exit 2 --- */
+    const rBare = await runResolve(env, ["planner"]);
+    if (rBare.code === 2) {
+      ok("legacy bare-name mode rejected with exit 2");
+    } else {
+      bad(`expected exit 2 for bare-name mode, got ${rBare.code}`);
+    }
+
+    /* --- 6. All tiers failing probe -> non-zero exit (1) --- */
     const failEnv = { ...env };
     const brokenProviders = {
       schemaVersion: 1,
@@ -270,18 +312,27 @@ async function main() {
     fs.writeFileSync(brokenPath, JSON.stringify(brokenProviders, null, 2), "utf-8");
     failEnv.OMZ_PROVIDER_CONFIG = brokenPath;
     const r4 = await runResolve(failEnv, ["reviewer", "--json"]);
-    if (r4.code === 1) ok("全部档位实探失败时退出码为 1");
-    else bad(`失败语义错误，退出码 ${r4.code}（应为 1）`);
+    if (r4.code === 1) ok("all tiers failing probe exits 1");
+    else bad(`expected exit 1 on all-fail probe, got ${r4.code}`);
 
-    /* --- 5. 参数拒绝 --- */
-    const bad1 = await runResolve(env, ["reviewer", "--against"]);
-    const bad2 = await runResolve(env, ["reviewer", "--against", ""]);
-    const bad3 = await runResolve(env, ["reviewer", "--against", "no-such-agent-xyz"]);
-    const bad4 = await runResolve(env, ["auditor"]);
-    if (bad1.code === 1 && bad2.code === 1 && bad3.code === 1 && bad4.code === 1) {
-      ok("非法参数与未知执行侧身份一律非零退出");
+    /* --- 7. Invalid arguments & forged privilege flags rejected with exit 2 --- */
+    const bad1 = await runResolve(env, ["reviewer", "--against", "--json"]);
+    const bad2 = await runResolve(env, ["reviewer", "--against", "", "--json"]);
+    const bad3 = await runResolve(env, ["reviewer", "--against", "no-such-agent-xyz", "--json"]);
+    const bad4 = await runResolve(env, ["auditor", "--json"]);
+    const bad5 = await runResolve(env, ["reviewer", "--json", "--context", "{}"]);
+    const bad6 = await runResolve(env, ["reviewer", "--json", "--confirm-host-context"]);
+    if (
+      bad1.code === 2 &&
+      bad2.code === 2 &&
+      bad3.code === 2 &&
+      bad4.code === 2 &&
+      bad5.code === 2 &&
+      bad6.code === 2
+    ) {
+      ok("invalid arguments and forged privilege flags exit 2");
     } else {
-      bad(`参数拒绝失效: ${bad1.code}/${bad2.code}/${bad3.code}/${bad4.code}`);
+      bad(`expected exit 2, got ${bad1.code}/${bad2.code}/${bad3.code}/${bad4.code}/${bad5.code}/${bad6.code}`);
     }
   } finally {
     mock.server.close();

@@ -10,8 +10,19 @@
 
 ## 本技能的运行时依赖
 
-**核心工具只用 Node 标准库**（`node:fs` / `node:path` / `node:http` / `fetch`），无第三方运行时依赖。
-Node 版本要求：≥ 18（`fetch` 与顶层 await）。
+**核心工具只用 Node 标准库**（`node:fs` / `node:path` / `node:http` / `node:crypto` / `node:test` / `fetch`），无第三方运行时依赖，且**绝不自动安装**任何包。
+Node 版本要求：≥ 20（使用内置 `node --test` 运行全部路由合约与 E2E 测试）。
+
+离线回归快捷命令（在 `dependencies/` 目录下执行）：
+```bash
+npm run test:offline
+```
+或在仓库根目录直接运行：
+```bash
+node --test tests/routing-*.test.mjs
+node scripts/test_standalone.mjs
+node scripts/test_identity_backfill.mjs
+```
 
 下面的依赖是给**使用本技能的项目**准备的，不是本技能自身的依赖。
 

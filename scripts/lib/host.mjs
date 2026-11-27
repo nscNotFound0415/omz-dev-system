@@ -1,18 +1,8 @@
 /**
- * 宿主环境发现与静态链读取
- * ---------------------------------------------------------------
- * 本技能可以**独立运行**：只要有一份 `.omz/config.json` 形式的静态角色链配置，
- * 就能自行解析与实探，不依赖任何特定私有仓库。
+ * Host config & local agent lookup helpers for legacy wrappers.
  *
- * 发现顺序（先命中先用）：
- *   1. `$OMZ_CONFIG`            —— 直接指向 config.json
- *   2. `$OMZ_HOST_ROOT`         —— 指向宿主仓库根（其下有 `.omz/config.json`）
- *   3. `$PWD/.omz/config.json`  —— 当前目录
- *   4. `~/.omz/config.json`     —— 用户级
- *   5. `~/agent-new/.omz/config.json`
- *
- * 若需要复用宿主已有的 `resolve_role_model.mjs`（带额度探针与熔断感知），
- * 再探测 `$OMZ_HOST_ROOT/scripts/resolve_role_model.mjs`。
+ * Uses unified `ROLE_KEYS` / `roleTiers`.
+ * Author-specific fallback paths (e.g. `~/agent-new`) are intentionally removed.
  */
 
 import * as fs from "node:fs";
@@ -22,23 +12,22 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/** 角色名 → 配置里的链键。注意 executor/deep 的键与角色名不一致。 */
-/** 用户主目录（跨平台）。 */
 function homeDir() {
   return process.env.HOME || os.homedir() || process.env.USERPROFILE || ".";
 }
 
-export const ROLE_KEYS = {
+export const ROLE_KEYS = Object.freeze({
   planner: "planner",
   executor: "executor_pool",
   deep: "deep_pool",
   reviewer: "reviewer"
-};
+});
 
-export const ROLES = ["planner", "executor", "deep", "reviewer"];
+export const ROLES = Object.freeze(["planner", "executor", "deep", "reviewer"]);
 
-/** 技能自身的仓库根（<skill>/scripts/lib → <skill>）。 */
 export const SKILL_ROOT = path.resolve(__dirname, "../..");
+
+const READ_ONLY_TOOLS = new Set(["Read", "Grep", "Glob", "LS", "View", "Find"]);
 
 function exists(p) {
   try {
@@ -48,21 +37,23 @@ function exists(p) {
   }
 }
 
-/** 候选的宿主仓库根。 */
 function candidateHostRoots() {
-  const home = homeDir();
   const roots = [];
   if (process.env.OMZ_HOST_ROOT) roots.push(process.env.OMZ_HOST_ROOT);
   roots.push(process.cwd());
-  roots.push(home);
-  roots.push(path.join(home, "agent-new"));
-  return roots.map((r) => path.resolve(r));
+  roots.push(homeDir());
+  const seen = new Set();
+  const out = [];
+  for (const r of roots) {
+    const resolved = path.resolve(r);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      out.push(resolved);
+    }
+  }
+  return out;
 }
 
-/**
- * 定位静态链配置文件。
- * @returns {{configPath: string, hostRoot: string|null, source: string}}
- */
 export function locateConfig() {
   const explicit = process.env.OMZ_CONFIG;
   if (explicit && exists(explicit)) {
@@ -73,33 +64,36 @@ export function locateConfig() {
     };
   }
 
+  const home = path.resolve(homeDir());
   for (const root of candidateHostRoots()) {
     const cfg = path.join(root, ".omz", "config.json");
     if (exists(cfg)) {
-      return { configPath: cfg, hostRoot: root, source: root.startsWith(homeDir()) ? "home" : "cwd" };
+      return {
+        configPath: cfg,
+        hostRoot: root,
+        source: root === home || root.startsWith(home + path.sep) ? "home" : "cwd"
+      };
     }
   }
 
-  // 兜底：把 ~/.omz 当作 hostRoot（配置可能直接在 ~/.omz/config.json）
-  const homeOmz = path.join(homeDir(), ".omz", "config.json");
+  const homeOmz = path.join(home, ".omz", "config.json");
   return {
-    configPath: exists(homeOmz) ? homeOmz : path.join(homeDir(), ".omz", "config.json"),
+    configPath: homeOmz,
     hostRoot: null,
     source: "missing"
   };
 }
 
-/** 读配置。文件缺失或 JSON 坏了直接抛 —— 静默回落成空链比报错更糟。 */
 export function loadConfig(configPath) {
-  const raw = fs.readFileSync(configPath, "utf-8");
+  let raw = fs.readFileSync(configPath, "utf-8");
+  if (raw.startsWith("\uFEFF")) raw = raw.slice(1);
   return JSON.parse(raw);
 }
 
-/** 配置里有哪些套链。旧格式（无 chains 键）回落成唯一一套 core。 */
 export function listChains(config) {
   const chains = config?.chains;
   if (!chains || typeof chains !== "object" || Object.keys(chains).length === 0) {
-    return [{ name: "core", label: "旧格式单链", note: "", legacy: true }];
+    return [{ name: "core", label: "Legacy Single Chain", note: "", legacy: true }];
   }
   return Object.entries(chains).map(([name, chain]) => ({
     name,
@@ -109,10 +103,6 @@ export function listChains(config) {
   }));
 }
 
-/**
- * 当前生效链名。
- * 优先级：$OMZ_CHAIN > config.activeChain > 首套链 > core
- */
 export function activeChainName(config, env = process.env) {
   const override = String(env?.OMZ_CHAIN || "").trim();
   if (override) return override;
@@ -122,14 +112,12 @@ export function activeChainName(config, env = process.env) {
   return names.includes("core") ? "core" : names[0] || "core";
 }
 
-/** 生效链来源，用于在输出里如实标注。 */
 export function activeChainSource(config, env = process.env) {
   if (String(env?.OMZ_CHAIN || "").trim()) return "env";
   if (String(config?.activeChain || "").trim()) return "config";
   return "fallback";
 }
 
-/** 取一套链的四角色模型表。 */
 export function chainModels(config, name) {
   const chains = config?.chains;
   const key = name || activeChainName(config);
@@ -142,13 +130,6 @@ export function chainModels(config, name) {
   return {};
 }
 
-/**
- * 某角色在某套链里的完整档位定义（按 tier 序号排列）。
- *
- * 关键：配置键与角色名**不完全一致** —— `executor` → `executor_pool`、
- * `deep` → `deep_pool`。必须走 ROLE_KEYS 映射，否则取到空数组，
- * 身份回填会静默失效。
- */
 export function roleTiers(models, role) {
   const configKey = ROLE_KEYS[role] || role;
   const rm = models?.[configKey];
@@ -157,26 +138,18 @@ export function roleTiers(models, role) {
   return [rm.primary, ...(rm.fallbacks || [])].filter(Boolean);
 }
 
-/** 宿主是否提供了带额度/熔断感知的解析器。 */
 export function hostResolverPath(hostRoot) {
   if (!hostRoot) return null;
   const p = path.join(hostRoot, "scripts", "resolve_role_model.mjs");
   return exists(p) ? p : null;
 }
 
-/** 宿主是否提供了额度探针。 */
 export function hostQuotaProbePath(hostRoot) {
   if (!hostRoot) return null;
   const p = path.join(hostRoot, "scripts", "quota_probe.mjs");
   return exists(p) ? p : null;
 }
 
-/**
- * 定位 provider 端点与密钥配置（用于独立探活）。
- * 默认读 `~/.zcode/v2/provider_config.json`；可用 `$OMZ_PROVIDER_CONFIG` 覆盖。
- *
- * 注意：该文件含 API 密钥，**绝不会**被提交进本仓库，只在运行时读取。
- */
 export function locateProviderConfig() {
   const explicit = process.env.OMZ_PROVIDER_CONFIG;
   if (explicit && exists(explicit)) return explicit;
@@ -184,21 +157,13 @@ export function locateProviderConfig() {
   return exists(home) ? home : null;
 }
 
-/**
- * 解析 provider 配置，返回 providerId → {baseUrl, apiKey} 映射。
- *
- * provider_config.json 的结构在不同版本里有三种形态，这里全部兼容：
- *   config.providerConfigRules                              → 数组
- *   config.providerConfigRules.providerRules                → 数组
- *   config.providerConfigRules.providerRules                → 对象（按 id 索引）
- *
- * 注意：该文件含 API 密钥，**不会**被提交进本仓库，只在运行时读取。
- */
 export function loadProviders(providerConfigPath) {
   if (!providerConfigPath) return {};
   let json;
   try {
-    json = JSON.parse(fs.readFileSync(providerConfigPath, "utf-8"));
+    let raw = fs.readFileSync(providerConfigPath, "utf-8");
+    if (raw.startsWith("\uFEFF")) raw = raw.slice(1);
+    json = JSON.parse(raw);
   } catch {
     return {};
   }
@@ -228,51 +193,91 @@ export function loadProviders(providerConfigPath) {
   return out;
 }
 
-/** agent 定义目录（用户级 + 项目级）。 */
 export function agentDirs(hostRoot) {
-  const dirs = [path.join(homeDir(), ".zcode", "agents")];
-  if (hostRoot) dirs.push(path.join(hostRoot, ".zcode", "agents"));
-  return dirs.filter(exists);
+  const dirs = [];
+  const seen = new Set();
+  const add = (d) => {
+    const resolved = path.resolve(d);
+    if (!seen.has(resolved) && exists(resolved)) {
+      seen.add(resolved);
+      dirs.push(resolved);
+    }
+  };
+  if (hostRoot) add(path.join(hostRoot, ".zcode", "agents"));
+  add(path.join(homeDir(), ".zcode", "agents"));
+  return dirs;
 }
 
-/** 读某个 agent 文件的 frontmatter model 字段。 */
+function extractFrontmatter(content) {
+  if (typeof content !== "string") return null;
+  let source = content;
+  if (source.startsWith("\uFEFF")) source = source.slice(1);
+  const open = /^---[ \t]*\r?\n/.exec(source);
+  if (!open) return null;
+  const rest = source.slice(open[0].length);
+  const close = /(?:^|\r?\n)---[ \t]*(?:\r?\n|$)/.exec(rest);
+  if (!close) return null;
+  return rest.slice(0, close.index);
+}
+
 export function findAgentModel(agentName, dirs) {
   for (const dir of dirs) {
     const file = path.join(dir, `${agentName}.md`);
     if (!exists(file)) continue;
-    const content = fs.readFileSync(file, "utf-8");
-    const match = content.match(/^model:\s*([^\r\n]+)/m);
-    if (match) return match[1].trim();
+    try {
+      const fm = extractFrontmatter(fs.readFileSync(file, "utf-8"));
+      if (!fm) continue;
+      const match = fm.match(/^model:\s*([^\r\n]+)/m);
+      if (match) return match[1].trim();
+    } catch {
+      continue;
+    }
   }
   return null;
+}
+
+function parseToolsFromContent(content) {
+  const fm = extractFrontmatter(content) ?? content;
+  const inline = fm.match(/^tools:\s*\[([^\]]*)\]/m);
+  if (inline) {
+    return inline[1].split(",").map((t) => t.trim()).filter(Boolean);
+  }
+  const listMatch = fm.match(/^tools:\s*\r?\n((?:[ \t]*-[ \t]*[^\r\n]+\r?\n?)+)/m);
+  if (listMatch) {
+    return listMatch[1]
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^\s*-\s*/, "").trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export function classifyToolsAccess(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return "unknown";
+  if (tools.includes("Write") || tools.includes("Edit")) return "write-capable";
+  if (tools.includes("Bash")) return "shell-capable";
+  for (const t of tools) {
+    if (!READ_ONLY_TOOLS.has(t)) return "unknown";
+  }
+  return "read-declared";
 }
 
 /**
- * 解析 agent frontmatter 里的 tools 字段，判断它是否可写。
- * 两种写法都要认：
- *   tools: [Read, Bash, Write]        （行内数组）
- *   tools:\n  - Read\n  - Bash\n  - Write   （YAML 列表）
+ * Parse agent frontmatter tools to determine writability.
+ * `Write`/`Edit`/`Bash` -> `true` (Bash can execute shell writes and MUST NOT be treated as read-only);
+ * strictly read-only tools -> `false`;
+ * missing/empty/unknown -> `null`.
  *
- * @returns {boolean|null} true=可写，false=只读，null=未声明
+ * @returns {boolean|null}
  */
 export function parseWritable(content) {
-  const inline = content.match(/^tools:\s*\[([^\]]*)\]/m);
-  if (inline) {
-    const tools = inline[1].split(",").map((t) => t.trim()).filter(Boolean);
-    if (tools.length > 0) return tools.includes("Write") || tools.includes("Edit");
-  }
-  const listMatch = content.match(/^tools:\s*\n((?:\s*-\s*[^\n]+\n?)+)/m);
-  if (listMatch) {
-    const tools = listMatch[1]
-      .split("\n")
-      .map((l) => l.replace(/^\s*-\s*/, "").trim())
-      .filter(Boolean);
-    if (tools.length > 0) return tools.includes("Write") || tools.includes("Edit");
-  }
+  const tools = parseToolsFromContent(content);
+  const access = classifyToolsAccess(tools);
+  if (access === "write-capable" || access === "shell-capable") return true;
+  if (access === "read-declared") return false;
   return null;
 }
 
-/** 列出某个 agent 目录下的全部 agent 名及其模型与可写性。 */
 export function listAgents(dirs) {
   const out = [];
   const seen = new Set();
@@ -294,11 +299,17 @@ export function listAgents(dirs) {
       } catch {
         continue;
       }
-      const modelMatch = content.match(/^model:\s*([^\r\n]+)/m);
+      const fm = extractFrontmatter(content);
+      if (!fm) continue;
+      const modelMatch = fm.match(/^model:\s*([^\r\n]+)/m);
+      const tools = parseToolsFromContent(content);
+      const declaredAccess = classifyToolsAccess(tools);
       seen.add(agentName);
       out.push({
         name: agentName,
         model: modelMatch ? modelMatch[1].trim() : null,
+        tools,
+        declaredAccess,
         writable: parseWritable(content)
       });
     }
@@ -306,7 +317,6 @@ export function listAgents(dirs) {
   return out;
 }
 
-/** 动态 import 一个绝对路径的 ESM 模块。 */
 export async function importModule(absPath) {
   return import(pathToFileURL(absPath).href);
 }

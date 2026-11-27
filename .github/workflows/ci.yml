@@ -8,8 +8,17 @@ on:
 
 jobs:
   offline-tests:
-    name: 离线确定性测试（无需密钥）
-    runs-on: ubuntu-latest
+    name: 离线确定性测试（${{ matrix.os }} / Node 20 / 无外网）
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      OMZ_OFFLINE: "1"
+      HTTP_PROXY: "http://127.0.0.1:9"
+      HTTPS_PROXY: "http://127.0.0.1:9"
+      NO_PROXY: "127.0.0.1,localhost,::1"
     steps:
       - uses: actions/checkout@v4
 
@@ -17,19 +26,27 @@ jobs:
         with:
           node-version: '20'
 
+      - name: 运行全部六组路由规范与跨进程 E2E 测试（Node 20 node:test）
+        run: node --test tests/routing-contract.test.mjs tests/routing-discovery.test.mjs tests/routing-ranking.test.mjs tests/routing-host.test.mjs tests/routing-cli.test.mjs tests/routing-e2e.test.mjs
+
       - name: 独立模式确定性测试（本地假上游）
         run: node scripts/test_standalone.mjs
 
       - name: 身份回填确定性单元测试
         run: node scripts/test_identity_backfill.mjs
 
-      - name: 主测试套件（离线部分）
+      - name: 依赖清单离线脚本校验
+        working-directory: dependencies
+        run: npm run test:offline
+
+      - name: 主测试套件离线模式与 Shell 语法校验（仅 Ubuntu）
+        if: runner.os == 'Linux'
         run: |
-          # 主套件里包含真实探活，需要可用的 provider 端点与密钥；
-          # CI 环境没有，因此只跑它的离线部分。
+          bash scripts/test_resolve_role.sh --offline
           bash -n scripts/test_resolve_role.sh
           bash -n scripts/verify_benchmarks.sh
           bash -n scripts/install.sh
+          bash -n scripts/resolve_role.sh
 
   self-check:
     name: 仓库自检
@@ -41,9 +58,9 @@ jobs:
         with:
           node-version: '20'
 
-      - name: 语法检查
+      - name: 语法检查（scripts 与 tests 全部 .mjs）
         run: |
-          for f in scripts/*.mjs scripts/lib/*.mjs; do node --check "$f"; done
+          find scripts tests -name '*.mjs' -print0 | xargs -0 -n1 node --check
 
       - name: 依赖零打包检查
         run: |

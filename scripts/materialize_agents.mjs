@@ -1,76 +1,110 @@
 #!/usr/bin/env node
 /**
- * 派生档位 agent 物化器
- * ---------------------------------------------------------------
- * 静态链的每一档都对应一个**可 spawn 的 agent**。当宿主的 agent 目录里还没有
- * 对应派生件时，解析器只能给出规范化的派生名（如 `reviewer-codex-plus-gpt-6-2-sol`），
- * 但那个文件并不存在 —— 派发会失败。
+ * Agent Draft Generator (`scripts/materialize_agents.mjs`).
  *
- * 本脚本按静态链的实际档位生成这些派生件，写入 `~/.zcode/agents/`。
+ * Refactored for Module E:
+ * - Default mode is draft-only (`dry-run`): zero `mkdir`, zero filesystem writes, zero pruning.
+ * - Never writes to or prunes `~/.zcode/agents/` implicitly.
+ * - Only writes files when BOTH `--apply` and `--out-dir <explicit-dir>` are explicitly supplied.
  *
- * 用法:
- *   node materialize_agents.mjs                 # 按当前生效链物化全部四角色档位
- *   node materialize_agents.mjs --chain core    # 指定套链
- *   node materialize_agents.mjs --role reviewer # 只物化某个角色
- *   node materialize_agents.mjs --dry-run       # 只打印将要写入的内容
- *   node materialize_agents.mjs --prune          # 删除不再属于生效链的 omz 派生件
+ * Usage:
+ *   node materialize_agents.mjs [--dry-run] [--chain <name>] [--role <role>]
+ *   node materialize_agents.mjs --apply --out-dir <dir> [--chain <name>] [--role <role>] [--prune]
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as os from "node:os";
 import process from "node:process";
 
-import { getFamily, modelSlug, providerSlug } from "./lib/families.mjs";
+import { modelSlug, providerSlug } from "./lib/families.mjs";
 import {
   ROLES,
   activeChainName,
   chainModels,
-  listChains,
   loadConfig,
   locateConfig,
   roleTiers
 } from "./lib/host.mjs";
 
-/** 角色 → 工具清单。法官必须只读，工蜂必须可写。 */
-const ROLE_TOOLS = {
+const ROLE_TOOLS = Object.freeze({
   planner: ["Read", "Bash", "Write", "Edit"],
   executor: ["Read", "Bash", "Write", "Edit"],
   deep: ["Read", "Bash", "Write", "Edit"],
-  reviewer: ["Read", "Bash"]
-};
+  reviewer: ["Read"]
+});
 
-/** 角色 → 角色定位描述（写进 agent description）。 */
-const ROLE_DUTY = {
-  planner: "规划大脑：只产出 proposal / design / specs / tasks 四份规范物料，严禁编写生产实现代码。",
-  executor: "主力执行工蜂：严格按 tasks.md 原子清单实现功能并编写单元测试，严禁擅自修改设计。",
-  deep: "深度疑难工蜂：攻坚复杂重构、疑难 Bug 根因与跨模块耦合改造，保持向后兼容。",
-  reviewer: "独立对抗审查法官：处于严格只读沙箱，以 specs 中的 Scenario 与真实测试退出码为唯一真值验收，严禁自审自查。"
-};
-
-/** 用户主目录（跨平台）。 */
-function homeDir() {
-  return process.env.HOME || os.homedir() || process.env.USERPROFILE || ".";
-}
+const ROLE_DUTY = Object.freeze({
+  planner: "Planner: produce OpenSpec proposal/design/specs/tasks only; never write production code.",
+  executor: "Executor: implement assigned tasks.md items with unit tests; respect spec boundaries.",
+  deep: "Deep: tackle complex refactors and root-cause bugs while preserving compatibility.",
+  reviewer: "Reviewer: independent read-only adversarial judge; verify specs and real test exit codes."
+});
 
 function parseArgs(argv) {
   let chain = null;
   let role = null;
-  let dryRun = false;
+  let apply = false;
+  let dryRunExplicit = false;
   let prune = false;
+  let outDir = null;
+  let configPathArg = null;
+
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--chain") { chain = argv[++i]; }
-    else if (a === "--role") { role = argv[++i]; }
-    else if (a === "--dry-run") { dryRun = true; }
-    else if (a === "--prune") { prune = true; }
-    else { console.error(`Error: Unknown argument '${a}'`); process.exit(1); }
+    if (a === "--chain") {
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) {
+        console.error("Error: --chain requires a value");
+        process.exit(2);
+      }
+      chain = argv[++i];
+    } else if (a === "--role") {
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) {
+        console.error("Error: --role requires a value");
+        process.exit(2);
+      }
+      role = argv[++i];
+    } else if (a === "--out-dir") {
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) {
+        console.error("Error: --out-dir requires a value");
+        process.exit(2);
+      }
+      outDir = argv[++i];
+    } else if (a === "--config") {
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) {
+        console.error("Error: --config requires a value");
+        process.exit(2);
+      }
+      configPathArg = argv[++i];
+    } else if (a === "--dry-run") {
+      dryRunExplicit = true;
+    } else if (a === "--apply") {
+      apply = true;
+    } else if (a === "--prune") {
+      prune = true;
+    } else {
+      console.error(`Error: Unknown argument '${a}'`);
+      process.exit(2);
+    }
   }
+
   if (role && !ROLES.includes(role)) {
     console.error(`Error: Unknown role '${role}'`);
-    process.exit(1);
+    process.exit(2);
   }
-  return { chain, role, dryRun, prune };
+  if (apply && dryRunExplicit) {
+    console.error("Error: Cannot combine --apply and --dry-run");
+    process.exit(2);
+  }
+  if (apply && (!outDir || outDir.trim() === "")) {
+    console.error("Error: --apply requires an explicit --out-dir <dir>");
+    process.exit(2);
+  }
+  if (prune && !apply) {
+    console.error("Error: --prune requires --apply and --out-dir");
+    process.exit(2);
+  }
+
+  return { chain, role, dryRun: !apply, prune, outDir, configPathArg };
 }
 
 function renderAgent({ role, tier, provider, model, desc, thoughtLevel }) {
@@ -81,7 +115,7 @@ function renderAgent({ role, tier, provider, model, desc, thoughtLevel }) {
     name,
     content: `---
 name: ${name}
-description: "${ROLE_DUTY[role]} 承载模型：${provider}/${model}。由 omz-dev-system 技能按静态链派生件自动物化；派发前请先实探：scripts/resolve_role.sh ${role}"
+description: "${ROLE_DUTY[role]} Model: ${provider}/${model} (tier #${tier})."
 color: ${role === "reviewer" ? "orange" : "blue"}
 model: ${provider}/${model}
 thoughtLevel: ${thoughtLevel || "high"}
@@ -91,37 +125,38 @@ ${tools}
 
 ${title}
 
-## 档位来源
-- 静态链档位：#${tier} · ${provider}/${model}
-- 额度池：${desc || "见静态链配置"}
-
-## 纪律
-${ROLE_DUTY[role]}
+## Tier Source
+- Static chain tier: #${tier} ${provider}/${model}
+- Pool/Note: ${desc || "see static chain config"}
 `
   };
 }
 
 function main() {
-  const { chain, role, dryRun, prune } = parseArgs(process.argv.slice(2));
+  const { chain, role, dryRun, prune, outDir, configPathArg } = parseArgs(process.argv.slice(2));
 
-  const { configPath } = locateConfig();
+  const configPath = configPathArg ? path.resolve(configPathArg) : locateConfig().configPath;
   if (!fs.existsSync(configPath)) {
-    console.error(`Error: 未找到静态链配置（${configPath}）。请设置 $OMZ_CONFIG。`);
+    console.error(`Error: Static chain config not found (${configPath}). Set $OMZ_CONFIG or --config.`);
     process.exit(1);
   }
   const config = loadConfig(configPath);
   const chainName = chain || activeChainName(config);
   const models = chainModels(config, chainName);
-  const agentsDir = path.join(homeDir(), ".zcode", "agents");
-  fs.mkdirSync(agentsDir, { recursive: true });
 
   const roles = role ? [role] : ROLES;
   const wanted = new Set();
-  let written = 0;
+  let count = 0;
+
+  const targetDir = outDir ? path.resolve(outDir) : "<draft-only>";
+  if (!dryRun) {
+    fs.mkdirSync(targetDir, { recursive: true });
+  }
 
   for (const r of roles) {
     const tiers = roleTiers(models, r);
     tiers.forEach((tier, idx) => {
+      if (!tier || !tier.provider || !tier.model) return;
       const rendered = renderAgent({
         role: r,
         tier: idx,
@@ -130,36 +165,36 @@ function main() {
         desc: tier.desc,
         thoughtLevel: tier.thoughtLevel
       });
-      wanted.add(rendered.name + ".md");
-      const file = path.join(agentsDir, rendered.name + ".md");
-      if (fs.existsSync(file) && fs.readFileSync(file, "utf-8") === rendered.content) return;
+      wanted.add(`${rendered.name}.md`);
+
       if (dryRun) {
-        console.log(`--- WOULD WRITE ${file} ---`);
+        const displayTarget = outDir ? path.join(targetDir, `${rendered.name}.md`) : `${rendered.name}.md`;
+        console.log(`--- DRAFT ${displayTarget} ---`);
         console.log(rendered.content);
-        written++;
+        count++;
         return;
       }
+
+      const file = path.join(targetDir, `${rendered.name}.md`);
+      if (fs.existsSync(file) && fs.readFileSync(file, "utf-8") === rendered.content) return;
       fs.writeFileSync(file, rendered.content, "utf-8");
-      written++;
-      console.log(`[write] ${rendered.name}  (${tier.provider}/${tier.model})`);
+      count++;
+      console.log(`[write] ${rendered.name} (${tier.provider}/${tier.model})`);
     });
   }
 
-  if (prune) {
-    for (const f of fs.readdirSync(agentsDir)) {
+  if (!dryRun && prune) {
+    for (const f of fs.readdirSync(targetDir)) {
       if (!f.endsWith(".md")) continue;
       if (!/^(planner|executor|deep|reviewer)-/.test(f)) continue;
       if (wanted.has(f)) continue;
-      if (dryRun) {
-        console.log(`--- WOULD REMOVE ${f} ---`);
-        continue;
-      }
-      fs.unlinkSync(path.join(agentsDir, f));
+      fs.unlinkSync(path.join(targetDir, f));
       console.log(`[remove] ${f}`);
     }
   }
 
-  console.log(`\n套链: ${chainName} | 角色: ${roles.join(", ")} | 写入 ${written} 个派生件 | 目录: ${agentsDir}`);
+  const modeLabel = dryRun ? "draft-only (no files written)" : `applied to ${targetDir}`;
+  console.log(`\nChain: ${chainName} | Roles: ${roles.join(", ")} | Drafts: ${count} | Mode: ${modeLabel}`);
 }
 
 main();

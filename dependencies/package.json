@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "openspec": "openspec",
-    "test:offline": "node scripts/test_standalone.mjs && node scripts/test_identity_backfill.mjs"
+    "test:offline": "node ../scripts/test_standalone.mjs && node ../scripts/test_identity_backfill.mjs"
   },
   "devDependencies": {
     "@fission-ai/openspec": "^2.2.0"

@@ -1,112 +1,62 @@
-# 静态排序选择原则与多池调度铁律
+# 静态排序选择原则与两池降级铁律
 
-本文档定义多角色智能体选型、优先级排序、账号池隔离与容灾降级的全局设计标准与底层铁律。
+本文档定义多角色智能体选型、优先级排序、账号池隔离与 W1/W2 两池降级的全局设计标准与底层铁律。
 
-> 静态链本身**不在本技能里**，而在静态链配置文件（`.omz/config.json`）中。
-> 本文档定义的是**如何排、为什么这样排、例外在哪里**，具体档位一律以配置文件为准。
+> 零链起步模式下，排序不再依赖预置手工配置：由 `local_routing.mjs discover` 只读盘点本机库存（配合脱敏 `generic-manifest` 补缺），再由 `scripts/lib/static_ranking.mjs`（`generate`）产出跨 OS 逐字节一致的 `Plan`。
 
 ---
 
 ## 一、静态选模四大铁律
 
-### 1. 账号池隔离优先原则（Pool-First Rule · 系统级最高铁律）
+### 1. 账号池隔离优先原则（Pool-First Rule · `provider !== pool`）
 * **“额度是账号池级的，不是模型级的”**：
-  * 在单次任务执行生命周期中，四个激活角色——**规划大脑（Planner）**、**主力执行（Executor）**、**深度工蜂（Deep）**、**独立法官（Reviewer）**，其首选档位（#0）原则上必须来自**四个互不重叠的独立账号池**。
-  * *原因*：如果任意两个角色的首选共用同一个账号池，该账号池一旦触发并发限流或配额耗尽，两个角色将同时瘫痪，系统失去自愈与降级能力。
-* **账号池字段**：静态链每一档都带一个 `pool` 字段，标识该档位消耗的是哪个额度池。
-  常见的池有：订阅池、官方 Token Plan 池、平台周桶（不同模型族各算一桶）、账号点数池、按量付费通道。
-  **同一 provider 的不同模型可能落在不同的池**（例如某平台按模型分桶：Claude 与 Gemini 各有各的周桶），反之不同 provider 也可能共用一个池。
-* **例外必须显式披露**：任何「两角色共用一个池」的特批，都必须
-  （1）在静态链配置里以显式字段登记（例如 `poolException`，写明角色对与理由）；
-  （2）在**本铁律条目内**直接写出，不得只藏在配置里；
-  （3）写清载体账号的递补次序。
-  * 典型形态：某账号池额度最厚、积分长期富余，为优先消化存量额度、避免浪费，用户显式特批两个执行侧角色共用该池。
-  * 递补次序必须写死为 **主账号 → 同族次账号 → …**，且
-    **换号是一次新决策**：每一档写死一个载体账号，不许由代理或解析器在后台偷偷换载体。
-* **备选档位严禁同池紧挨**：
-  * 备选链路可以跨池接力，但**绝不允许把同一个账号池的两个模型紧挨着排**。前一档因池配额耗尽限流时，同池后一档大概率同样不可用，排在一起只是增加解析无效开销。
+  * 首选四角色（`planner`, `executor`, `deep`, `reviewer`）在生成 `Plan` 时，**先最大化独立 `poolRef` 数量（`distinctPrimaryPools`）**，再按 **`Planner -> Executor -> Deep -> Reviewer`** 优先级决胜。
+  * **同角色全链按 `poolRef` 去重**：每角色每池只保留排名最优的一个模型；未知 `poolRef`（`null`）绝不计为独立账号池。
+  * **`provider !== pool`**：已移除把 `PROVIDER_TO_GATEWAY` 映射当作账号池依据的旧逻辑。同一 `provider` 的不同模型可能属于不同池，不同 `provider` 也可能共用同一池。
+* **`Pool` 授权语义**：
+  * `deny` 优先于 `allow`；
+  * 空范围数组（`roles: []` 或 `modelRefs: []`）**不匹配任何角色或模型**；
+  * 未匹配任何规则的授权评估为 `unknown`。
+* **两池降级标准场景（`W1` / `W2`）**：
+  * **`W1`（未授权企业池拒绝）**：个人池 `P` 授权而企业池 `E` 未授权（或仅对单个 `executor × model-x` 窄授权）时，仅 `P` 对通用角色有效（`missingPools: 3`），`E` 的窄授权绝不外溢到其他角色或模型。
+  * **`W2`（两池合规共享正向可用）**：当个人池 `P` 承载异族 `Planner` 与 `Reviewer`、企业池 `E` 承载第三族 `Executor` 与 `Deep`，且两池均已授权并在 `Policy.poolExceptions` 中以**精确 `role × modelRef`** 声明例外时，`Plan` 标记：
+    `degraded: true`、`poolCompliant: false`、`distinctPrimaryPools: 2`、`missingPools: 2`、`staticEligible: true`（**绝不伪标四池合规**）。
+  * **实权边界**：`Policy.poolExceptions` 仅调整静态排序与候选过滤元数据，Path H 运行时仍需可信宿主 `Authority` 独立核准真实授权与共享范围。
 
 ---
 
 ### 2. 控耗与能力双优原则（Capacity & Cost-Conscious）
-* **规划大脑（Planner）选型考量**：
-  * **必须能力强**：要求具备一流的系统架构、长程思考与边界约束拆解能力。
-  * **必须严格控耗**：严禁无节制使用极速烧 token 的高倍率旗舰档。首选选用高性价比均衡旗舰。
-  * **零边际成本容量优先接力**：当首选限流或额度告警时，顺延档位优先对接免费周桶旗舰，避免快速烧干主池配额。
-  * **⚠️ 倍率类断言的证据边界**：具体扣费倍率多数 provider **没有**可复算的本地字段，标记为 **[EXTERNAL-UNVERIFIED]**，须在订阅平台计费页面人工核对后方可引用。少数 provider 把倍率编码进模型标识（如 `glm-5.3 ×0.69`），这类属本机可核验。
+* **评分与排序元组**：分值均为整数 `0..5`（`capability` 越高越好，`cost` 越低越好，`capacity` 越高越好）。
+  * **Planner / Deep / Reviewer**：`(capability desc, cost asc, capacity desc)`
+  * **Executor**：`(capacity desc, cost asc, capability desc)`
+* **`Planner` 控耗硬门槛**：`Planner` 候选若 `cost === null`（未知）或 `cost > plannerCostLimit`（默认 `3`），直接判为不符合控耗要求；非 `Planner` 角色的未知 `cost`/`capacity` 排在已知值之后。
+* **⚠️ 倍率类断言的证据边界**：具体扣费倍率多数 provider 没有可复算本地字段，属 **`[EXTERNAL-UNVERIFIED]`**，须人工核对后引用；编码进模型 ID 的倍率标识才属本机可见信息。
 
 ---
 
 ### 3. 能力梯次匹配原则（Role-to-Capability Matching）
-* **主力执行工蜂（Executor）**：
-  * *选型标准*：优先选**量大管饱、吞吐极高、能力合格**的模型。
-  * *职责边界*：专职负责常规原子任务的代码编写、单测编写，以高吞吐和零边际成本为第一指标。
-* **深度工蜂（Deep Worker）**：
-  * *选型标准*：**能力比主力稍微强点即可**。
-  * *职责边界*：专攻复杂重构、疑难 Bug 修复与多文件耦合改造。
-* **独立法官（Reviewer）**：
-  * *选型标准*：能力与深度工蜂相当或更优，且**必须与执行侧（Executor/Deep）严格非同源**。
-  * *职责边界*：只读沙箱，以 Spec 与测试场景为唯一真值验收，严禁自审自查。
+* **Executor**：优先高吞吐与低成本（`capacity` 优先）。
+* **Deep**：优先能力与推理深度（`capability` 优先）。
+* **Reviewer**：优先推理能力与稳定性，且必须与执行侧严格非同源。
+* **缺失字段与身份歧义处理**：
+  * 自动发现库存缺少 `pool`/`authorization`/`capability`/`family` 时，**保留候选并逐项发出缺失诊断**（`POOL_UNKNOWN`, `AUTH_UNKNOWN`, `CAPABILITY_UNKNOWN`, `FAMILY_UNKNOWN`, `METADATA_MISSING`）且标 `staticEligible: false`，绝不凭模型名称猜测补全；
+  * 同角色/模型匹配多 Agent 而无唯一绑定时报错 `AMBIGUOUS_IDENTITY`；矛盾/重复/错误 `modelRef` 绑定报错 `BINDING_CONFLICT`（拒绝“默认选第一个”伪兜底）。
 
 ---
 
-### 4. 非同源对抗审查原则（Non-Homologous Review）与派发传参
-* 审查法官绝不能与执行模型出自**同一模型族系**（例如 Gemini/MiniMax 执行时，审查法官必须选用 Claude/GPT/GLM/DeepSeek）。
-* 消除自审偏见与共性盲区：同族模型倾向于认可自己相似的代码模式与假设，只有跨厂商模型的对抗性审查才能有效发现边界漏洞与潜在假阴性。
-* **派发脚本强制联动**：`scripts/resolve_role.sh reviewer --against <执行侧>` 传入执行侧身份后，脚本会：
-  1. 解析执行侧模型身份 → 判定模型族系（**先剥 provider 前缀**，避免 provider 名里的其它族系关键词造成误判）；
-  2. 动态枚举当前生效链上 Reviewer 的全部候选，把**族系相同**的档位排除；
-  3. **只排除同族的具体模型，绝不整块屏蔽 provider**（同一 provider 常同时承载多个族系，整块屏蔽会误杀合法候选）；
-  4. 把排除名单交给底层**在实探之前**生效，由底层逐档实探、遇限流自动顺延，确保最终选中的法官既非同源又真实健康。
+### 4. 双层非同源对抗审查原则（Non-Homologous Review）
+* **静态生成排除（Module C）**：`generate()` 计算 `Reviewer` 候选时，必须排除 `Planner`、`Executor`、`Deep` 全部可达档位的族系并集；差集为空时标记 `staticEligible: false` 与 `NO_INDEPENDENT_REVIEWER`。
+* **运行时全实际集合排除（Module D Path H）**：`reviewer_guard.mjs` 排除 `HostSnapshot.executions` 中**所有实际调用记录（`Actual`）**的族系并集——包括辅助 Agent、自定义 `roleLabel`、Planner、子调用、回退、失败与取消记录；绝不用静态四角色集合替代实际执行集合。
+* **族系判定铁律**：必须**先剥离 provider 前缀**再匹配模型名，且**仅排除同族具体模型，绝不整块屏蔽 provider**。
 
 ---
 
-## 二、静态真值与动态实探（Probe-Before-Dispatch）
+## 二、确定性与旧链导入规则
 
-1. **静态真值不可篡改**：
-   - 静态角色链存放在静态链配置文件里，是系统的**唯一静态真值**。
-   - 任何限流、冷却、网络中断，都**绝对不得在运行期篡改静态文件或偷偷换链**。降级是运行期沿静态链向后顺延的单次行为，不是配置的永久修改。
-2. **多套链并存与显式切换**：
-   - 配置可并存多套链（`chains` 映射 + `activeChain` 指针），换链是**用户的显式决策**，系统与 Agent 严禁自行换链。
-   - 生效链优先级：`--chain` 显式指定 > `$OMZ_CHAIN` 环境覆盖 > 配置里的 `activeChain`。
-3. **派发前必须实探（`--probe`）**：
-   - 严禁凭静态列表盲猜。派发任何子智能体之前，必须执行探测命令：
-     ```bash
-     scripts/resolve_role.sh <planner|executor|deep|reviewer> --json
-     ```
-   - 探活机制会真发一条最小请求验证通道真实可用性，探活失败自动顺延到下一档，确保派出的子智能体 100% 可回话。
-   - **探活要快**：统一压到最低思考档位，否则旗舰模型探一条要几十秒，探活比真干活还慢就失去意义。
-
----
-
-## 三、静态链的常见结构
-
-```jsonc
-{
-  "schemaVersion": 2,
-  "activeChain": "primary",              // 当前生效哪套
-  "chains": {
-    "primary": {
-      "label": "默认链",
-      "forbidProviders": [],              // 本链禁止出现的 provider
-      "poolException": {                  // 共用额度桶的特批，必须写明理由
-        "roles": ["executor", "deep"],
-        "reason": "主账号额度最厚，为消化存量积分，用户决定两角色共用该池"
-      },
-      "constraints": {
-        "pool_first_rule": "四个角色首选必须落在四个不同的额度桶……",
-        "carrier_rule": "每一档写死一个载体账号；换号是一次新决策，必须显式成档"
-      },
-      "models": {
-        "planner":   { "primary": {...}, "fallbacks": [...] },
-        "reviewer":  { "primary": {...}, "fallbacks": [...] },
-        "executor_pool": [ {...}, {...} ],   // 注意是数组
-        "deep_pool":     [ {...}, {...} ]    // 注意是数组
-      }
-    }
-  }
-}
-```
-
-> **键名陷阱**：`executor` 与 `deep` 在配置里的键是 **`executor_pool` 与 `deep_pool`**，
-> 与角色名不一致。读档位必须走角色名→配置键的映射，否则会静默取到空数组。
+1. **跨 OS 字节确定性**：
+   - ID 为大小写敏感的 NFC 字符串，NFC 碰撞直接拒绝；
+   - 同分决胜强制使用 **NFC 规范化 + 无符号 UTF-8 字节序**，严禁使用 `localeCompare` 或目录遍历顺序；
+   - `Plan` 不含绝对路径、时间戳或探活结果，`canonicalBytes(plan)` 在 Ubuntu 与 Windows 上逐字节一致。
+2. **显式导入旧静态链（`--existing-chain`）**：
+   - 仅在显式传入 `--existing-chain` 时生效，统一按 `ROLE_KEYS` / `roleTiers`（`planner`, `executor_pool`, `deep_pool`, `reviewer`）规范化，并与已发现库存取交集（保留原档序），**绝不扩展库存或授权**；
+   - 运行期间禁止中途重排静态链或后台偷换载体账号。

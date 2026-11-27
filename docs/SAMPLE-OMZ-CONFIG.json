@@ -3,38 +3,39 @@
   "activeChain": "primary",
   "chains": {
     "primary": {
-      "label": "示例链 · 四角色四独立额度池",
-      "note": "这是一份教学示例。真实配置请按你自己的 provider、额度池与账号情况编写。",
+      "label": "兼容旧版 --existing-chain 示例（四角色四独立额度池）",
+      "note": "本文件展示旧版静态链格式（仅供 local_routing.mjs generate --existing-chain 显式导入与库存取交集使用；不会扩展库存或授出权限）。零链起步请直接使用 local_routing.mjs discover + generate 生成 schemaVersion=1 的 Inventory/Plan。",
       "forbidProviders": [],
       "poolException": {
         "roles": [],
-        "reason": "本示例不做共用额度桶的特批：四个角色首选落在四个互不重叠的池上。"
+        "reason": "本示例不做共用额度桶特批；若在两池降级（W2）中使用共用池，须在 schemaVersion=1 的 Policy.poolExceptions 中以精确 role x modelRef 声明，并由可信宿主 Path H 另行核准。"
       },
       "constraints": {
-        "pool_first_rule": "四个角色首选必须落在四个不同的额度池；同一池被两个角色共用 = 一个桶见底、两个角色同时瘫。",
-        "carrier_rule": "每一档写死一个载体账号；换号是一次新决策，必须在链上显式写成另一档，不许由代理或解析器在后台偷偷换。"
+        "pool_first_rule": "四个角色首选原则上应落在四个不同的账号池（provider !== pool）；不足四池将标记 degraded=true, poolCompliant=false。",
+        "carrier_rule": "每一档对应唯一 modelRef 与 agentRef；禁止后台自动换链或无依据虚构 Agent。",
+        "authority_rule": "静态配置与 Policy 仅用于排序建议（Path P），不能授出 OS 权限、账号池授权或独立法官验收权（需可信宿主 Path H 控制面隔离核准）。"
       },
       "models": {
         "planner": {
           "primary": {
             "provider": "example-a",
             "model": "planner-model-v1",
-            "baseUrl": "https://api.example-a.com/v1",
+            "baseUrl": "https://example.invalid/a/v1",
             "thoughtLevel": "high",
             "family": "gpt",
             "pool": "pool_a",
-            "desc": "首选规划：高性价比均衡旗舰"
+            "desc": "首选规划：控耗与能力均衡"
           },
           "fallbacks": [
             {
               "provider": "example-b",
               "model": "planner-model-v2",
-              "baseUrl": "https://api.example-b.com/v1",
+              "baseUrl": "https://example.invalid/b/v1",
               "thoughtLevel": "high",
               "family": "gemini",
               "role": "backup",
               "pool": "pool_b",
-              "desc": "备选 1：免费周桶旗舰，零边际成本接力"
+              "desc": "备选 1：独立账号池接力"
             }
           ]
         },
@@ -42,46 +43,46 @@
           {
             "provider": "example-c",
             "model": "executor-model-v1",
-            "baseUrl": "https://api.example-c.com/v1",
+            "baseUrl": "https://example.invalid/c/v1",
             "thoughtLevel": "medium",
             "family": "minimax",
             "role": "primary",
             "pool": "pool_c",
-            "desc": "主力：量大管饱、零边际成本、高吞吐执行"
+            "desc": "主力：高吞吐常规执行"
           }
         ],
         "deep_pool": [
           {
             "provider": "example-b",
             "model": "deep-model-v1",
-            "baseUrl": "https://api.example-b.com/v1",
+            "baseUrl": "https://example.invalid/b/v1",
             "thoughtLevel": "high",
             "family": "gemini",
             "role": "primary",
             "pool": "pool_b",
-            "desc": "深度主力：能力强于主力工蜂，攻坚复杂重构"
+            "desc": "深度主力：攻坚复杂重构"
           }
         ],
         "reviewer": {
           "primary": {
             "provider": "example-d",
             "model": "reviewer-model-v1",
-            "baseUrl": "https://api.example-d.com/v1",
+            "baseUrl": "https://example.invalid/d/v1",
             "thoughtLevel": "high",
             "family": "claude",
             "pool": "pool_d",
-            "desc": "首选法官：与非执行侧同族系的独立审查"
+            "desc": "首选法官：非同源独立审查"
           },
           "fallbacks": [
             {
               "provider": "example-e",
-            "model": "reviewer-model-v2",
-              "baseUrl": "https://api.example-e.com/v1",
+              "model": "reviewer-model-v2",
+              "baseUrl": "https://example.invalid/e/v1",
               "thoughtLevel": "high",
               "family": "deepseek",
               "role": "backup",
               "pool": "pool_e",
-              "desc": "备选 1：另一个独立族系的强推理法官"
+              "desc": "备选 1：独立族系接力法官"
             }
           ]
         }
