@@ -85,7 +85,11 @@
 
 - **Dependencies**: Modules A–F gates (`1.4`, `2.5`, `3.4`, `4.4`, `5.6`, `6.5`) all passed with written records
 
-- [x] 7.1 Run Final Command 1 (Ubuntu & Windows, Node 20, repo root): `node --test tests/routing-contract.test.mjs tests/routing-discovery.test.mjs tests/routing-ranking.test.mjs tests/routing-host.test.mjs tests/routing-cli.test.mjs tests/routing-e2e.test.mjs` (0 failed, 0 skipped/todo/cancelled).
-- [x] 7.2 Run Final Commands 2 & 3 (Ubuntu & Windows): `node scripts/test_standalone.mjs` and `node scripts/test_identity_backfill.mjs`.
+- [ ] 7.1 Run Final Command 1 (Ubuntu & Windows, Node 20, repo root): `node --test tests/routing-contract.test.mjs tests/routing-discovery.test.mjs tests/routing-ranking.test.mjs tests/routing-host.test.mjs tests/routing-cli.test.mjs tests/routing-e2e.test.mjs` (0 failed, 0 skipped/todo/cancelled).
+  - **当前状态**：仅本地 **Ubuntu / Node v24.14.0** 实跑通过（60/60，连续 11 轮全绿）。**Windows 与 Node 20 尚未实测**，待双平台 CI 绿跑后勾选。
+- [ ] 7.2 Run Final Commands 2 & 3 (Ubuntu & Windows): `node scripts/test_standalone.mjs` and `node scripts/test_identity_backfill.mjs`.
+  - **当前状态**：仅本地 **Ubuntu / Node v24.14.0** 实跑通过（17 / 11）。**Windows 与 Node 20 尚未实测**。
 - [x] 7.3 Run Final Command 4 (Ubuntu): `bash scripts/test_resolve_role.sh --offline` (explicitly N/A for shell on Windows; all JS tests mandatory on both OSes).
-- [x] 7.4 Verify all six written verification artifacts (`verification/module-{a,b,c,d,e,f}.md` containing `module`, `commit/treeHash`, `judge & all execution models + non-same-family basis`, `platform/Node`, `exact command/exit code`, `TAP counts/scenario IDs`, `defects/verdict`), source diff / tree hash, two-platform CI pass, documentation migration completeness, zero unresolved contradictions, and real host Path H isolation evidence (or explicit advisory-only Path P delivery disclosure).
+  - **实测**：本地 Ubuntu / Node v24.14.0 通过 19/19。该项仅要求 Ubuntu，已满足。
+- [ ] 7.4 Verify all six written verification artifacts (`verification/module-{a,b,c,d,e,f}.md` containing `module`, `commit/treeHash`, `judge & all execution models + non-same-family basis`, `platform/Node`, `exact command/exit code`, `TAP counts/scenario IDs`, `defects/verdict`), source diff / tree hash, two-platform CI pass, documentation migration completeness, zero unresolved contradictions, and real host Path H isolation evidence (or explicit advisory-only Path P delivery disclosure).
+  - **当前状态**：六份记录已齐备且基线可溯源（`3b4b2ed`）；**双平台 CI 绿跑尚未取得**，故 7.4 未完成。
