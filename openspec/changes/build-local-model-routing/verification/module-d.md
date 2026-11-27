@@ -59,3 +59,20 @@ cd /home/ubuntu/workspace/omz-dev-system && node --test --test-reporter=tap test
 tree 即改变，指针随即失效）。代码基线固定为上述提交，是这类记录唯一可稳定锚定的对象。
 
 此后任何代码改动都会使本文记录失效，须重新走独立验收。
+## Windows 兼容补丁 delta（裁决后改动，诚实记录）
+
+本文的法官裁决是在代码基线 **`3b4b2ed`** 上做出的。此后为修复 windows-latest 失败，做了一处
+**向后兼容**改动（提交 `84f9705`）：
+
+
+- `tests/routing-host.test.mjs`（D2 worker 子进程用例）：`spawnSync` 的 env 由
+  `{ PATH, HOME }` 改为 `{ ...process.env, HOME, USERPROFILE }`。
+  原因：完全替换 env 会让 Windows 子进程丢掉 `SystemRoot`/`COMSPEC`/`TEMP`，且
+  Windows 的 `homedir()` 读 `USERPROFILE` 而非 `HOME`。属测试环境隔离写法修正，未改产品代码。
+
+
+**诚实边界**：
+- 该 delta **没有**重新走独立法官验收。不声称法官二次批准。
+- 它的正确性由真实双平台 CI 举证：run `46018663682` 在 ubuntu-latest 与 windows-latest / Node 20 上全部 `success`；
+  同时 Linux 侧全量门禁仍为 60/60，证明未回归。
+- 当前代码基线为 **`84f970569345618f1ed7577fadb6b32c30583f38`**（`84f9705`）。本文 §1 的 sha256 只对 `3b4b2ed` 有效。

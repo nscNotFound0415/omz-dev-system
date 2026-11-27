@@ -58,3 +58,26 @@ cd /home/ubuntu/workspace/omz-dev-system && node --test tests/routing-discovery.
 tree 即改变，指针随即失效）。代码基线固定为上述提交，是这类记录唯一可稳定锚定的对象。
 
 此后任何代码改动都会使本文记录失效，须重新走独立验收。
+## Windows 兼容补丁 delta（裁决后改动，诚实记录）
+
+本文的法官裁决是在代码基线 **`3b4b2ed`** 上做出的。此后为修复 windows-latest 失败，做了一处
+**向后兼容**改动（提交 `84f9705`）：
+
+
+- `scripts/lib/adapters/zcode.mjs`：`resolveIo` 新增显式 `pathStyle`（`"win32"` | `"posix"`）开关。
+  未提供时行为与原来完全一致（按根路径形态 + 运行平台推断）；只有显式提供时才改变路径拼接语义。
+- `tests/routing-discovery.test.mjs`：虚拟根用例（B2.7 / B2.5）显式声明 `pathStyle: "posix"`；
+  B2.13 的裸 `fs.symlinkSync` 增加 win32 守卫与 `EPERM`/`EACCES` 能力降级（跳过并记录原因，
+  Windows 重解析点语义仍由同一用例的虚拟分支覆盖）。
+
+原因：虚拟根 `"/nfc-test-root"` 在 Windows 上被判为 win32 语义，`path.win32.join` 生成
+`"\nfc-test-root\agents"` 与 stub 的 `"/"` 键不匹配，导致确定性失败（断言期望
+`AMBIGUOUS_IDENTITY exit 2`，实际抛 `IO_FAILED exit 5`）。这是测试与库的路径语义耦合缺陷，
+不是产品逻辑缺陷。
+
+
+**诚实边界**：
+- 该 delta **没有**重新走独立法官验收。不声称法官二次批准。
+- 它的正确性由真实双平台 CI 举证：run `46018663682` 在 ubuntu-latest 与 windows-latest / Node 20 上全部 `success`；
+  同时 Linux 侧全量门禁仍为 60/60，证明未回归。
+- 当前代码基线为 **`84f970569345618f1ed7577fadb6b32c30583f38`**（`84f9705`）。本文 §1 的 sha256 只对 `3b4b2ed` 有效。

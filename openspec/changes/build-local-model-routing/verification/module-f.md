@@ -5,7 +5,9 @@
 - **本次法官模型**：`deepseek/deepseek-flash`（`omz-reviewer-ds`，DeepSeek 官方直连）
 - **实现者身份**：仓库元数据（commit author）**无法证明**实现者所用模型；派发记录指向 MiniMax 执行通道但该次派发最终返回配额错误。故**不能自证与实现者非同源**。
 - **与前序记录的独立性局限（必须披露）**：Module A–D 的验收法官同为 `deepseek/deepseek-flash`，因此本次终审**与 A–D 法官同模型**，不构成「法官轮换」。对实现者的非同源性成立与否不可验证，本轮只以可复现行为证据为准。
-- **未覆盖项**：本机仅 Node **v24.14.0**，**Node 20 未实测**；**Windows 未实测**；真实 ZCode / WorkBuddy 控制面隔离**不存在**（本就不在交付范围）。
+- **本机限制**：审查机器仅 Node **v24.14.0**（Linux），Node 20 与 Windows 无法在审查机实测。
+- **双平台证据（后续取得，见 §7）**：GitHub Actions run `46018663682` 在 ubuntu-latest 与 windows-latest、Node 20 上全部 job `success`。该证据在法官裁决之后取得，属事后补充，不改变法官当时的裁决范围。
+- **仍不存在的**：真实 ZCode / WorkBuddy 控制面隔离（本就不在交付范围）。
 - **只读纪律**：全部脚本与日志位于 `/tmp/omz-qa/final-r2/`；仓库零写入。
 
 ## 1. 审查对象与基线
@@ -117,3 +119,35 @@ CI 配置与文档披露如实且无夸大，任务勾选无虚报。
 
 被审代码基线为提交 **`3b4b2ed88279d6053e52778c6b2aeab4f4a3695b`**（tree `26390e929ceebfc32079102c01900f1860a91adc`）。
 本记录在同一基线之后入库，故不引用记录自身所在提交的哈希——那会构成自指。此后任何代码改动都会使本记录失效，须重新验收。
+
+## 7. 双平台 CI 实测证据（裁决后补充）
+
+法官裁决时本机无法实测 Node 20 与 Windows，因此 7.1/7.2/7.4 当时保持未完成。
+后续推送至 GitHub 后取得真实双平台绿跑：
+
+| 项 | 值 |
+|---|---|
+| workflow run | https://github.com/nscNotFound0415/omz-dev-system/actions/runs/46018663682 |
+| 被验证提交 | `84f970569345618f1ed7577fadb6b32c30583f38`（`84f9705`） |
+| 事件 / 时间 | `push` · 2026-11-27T14:44:46Z → 14:45:24Z |
+| job：仓库自检（ubuntu-latest） | **success**（14:44:48Z → 14:44:58Z） |
+| job：离线确定性测试（ubuntu-latest / Node 20 / 无外网） | **success**（→ 14:45:03Z） |
+| job：离线确定性测试（windows-latest / Node 20 / 无外网） | **success**（→ 14:45:24Z） |
+| 整体 conclusion | **success** |
+
+该 run 内 ubuntu 与 windows 两个 job 均执行了：六套 `tests/routing-*.test.mjs`、
+`node scripts/test_standalone.mjs`、`node scripts/test_identity_backfill.mjs`、
+`dependencies` 的 `npm run test:offline`；Ubuntu 另执行 `bash scripts/test_resolve_role.sh --offline`
+与四个 `bash -n`（Windows 按设计不跑 shell 项）。
+
+### 7.1 首次失败的两次 run（记录在案，不隐去）
+
+| run | 提交 | 结果 | 失败原因 |
+|---|---|---|---|
+| 46014096128 | `dd95b99` | failure | CI 配置缺陷：job 级 `HTTP(S)_PROXY=127.0.0.1:9` 把 `actions/checkout` 的 git 也挡住（`Failed to connect to github.com port 443`） |
+| 46014307105 | `06e6bd1f` | failure | ubuntu 全绿；windows 在六套路由测试步 exit 1 |
+| 46018663682 | `84f9705` | **success** | 修复 Windows 平台差异后双平台全绿 |
+
+`06e6bd1f` 的 Windows 失败经只读定位为三个平台差异点（不是环境抖动）：
+虚拟根路径语义（`path.win32.join` 与 `/` 键不匹配）、裸 `fs.symlinkSync` 缺能力守卫、
+`spawnSync` 完全替换 env 丢失 `SystemRoot` 等系统变量。修复见提交 `84f9705`。
